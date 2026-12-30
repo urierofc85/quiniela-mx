@@ -13,6 +13,8 @@ export default function Partidos() {
 
   const [equiposDisponibles, setEquiposDisponibles] = useState([]);
 
+  const [temporadaEquipos, setTemporadaEquipos] = useState(null);
+
   const [cargandoTemporadas, setCargandoTemporadas] = useState(true);
   const [cargandoJornadas, setCargandoJornadas] = useState(false);
   const [cargandoEquipos, setCargandoEquipos] = useState(true);
@@ -31,7 +33,6 @@ export default function Partidos() {
 
   useEffect(() => {
     cargarTemporadas();
-    cargarEquiposHistoricos();
   }, []);
 
   useEffect(() => {
@@ -62,15 +63,43 @@ export default function Partidos() {
 
       setTemporadas(lista);
 
-      const temporadaActiva = lista.find(
+      if (lista.length === 0) {
+        setTemporadaId("");
+        setEquiposDisponibles([]);
+        return;
+      }
+
+      // Identificar temporada activa.
+      const indiceActiva = lista.findIndex(
         (temporada) => temporada.activa === true
       );
 
-      if (temporadaActiva) {
-        setTemporadaId(String(temporadaActiva.id));
-      } else if (lista.length > 0) {
-        setTemporadaId(String(lista[0].id));
+      // Si no existe activa, se toma la más reciente.
+      const indiceActual = indiceActiva >= 0 ? indiceActiva : 0;
+
+      const temporadaActual = lista[indiceActual];
+
+      setTemporadaId(String(temporadaActual.id));
+
+      // La siguiente temporada en orden descendente
+      // es la temporada anterior.
+      const temporadaAnterior = lista[indiceActual + 1];
+
+      if (!temporadaAnterior) {
+        setEquiposDisponibles([]);
+        setTemporadaEquipos(null);
+
+        alert(
+          "No se encontró una temporada anterior a la temporada activa."
+        );
+
+        return;
       }
+
+      setTemporadaEquipos(temporadaAnterior);
+
+      await cargarEquiposDeTemporada(temporadaAnterior.id);
+
     } catch (error) {
       console.error("Error al cargar temporadas:", error);
       alert("No fue posible cargar las temporadas.");
@@ -80,28 +109,53 @@ export default function Partidos() {
   };
 
   // =====================================================
-  // CARGAR EQUIPOS DESDE EL HISTÓRICO
+  // CARGAR EQUIPOS DE LA TEMPORADA ANTERIOR
   // =====================================================
 
-  const cargarEquiposHistoricos = async () => {
+  const cargarEquiposDeTemporada = async (id) => {
     setCargandoEquipos(true);
+    setEquiposDisponibles([]);
 
     try {
-      const { data, error } = await supabase
-        .from("partidos_historicos")
-        .select("local, visita");
+      // Obtener las jornadas de la temporada anterior.
+      const { data: jornadasData, error: errorJornadas } =
+        await supabase
+          .from("jornadas")
+          .select("id")
+          .eq("temporada_id", id);
 
-      if (error) throw error;
+      if (errorJornadas) throw errorJornadas;
+
+      const listaJornadas = jornadasData || [];
+
+      if (listaJornadas.length === 0) {
+        throw new Error(
+          "La temporada anterior no tiene jornadas registradas."
+        );
+      }
+
+      const idsJornadas = listaJornadas.map(
+        (jornada) => jornada.id
+      );
+
+      // Obtener partidos de esas jornadas.
+      const { data: partidosData, error: errorPartidos } =
+        await supabase
+          .from("partidos")
+          .select("local, visitante")
+          .in("jornada_id", idsJornadas);
+
+      if (errorPartidos) throw errorPartidos;
 
       const nombresEquipos = new Set();
 
-      (data || []).forEach((partido) => {
+      (partidosData || []).forEach((partido) => {
         if (partido.local && partido.local.trim()) {
           nombresEquipos.add(partido.local.trim());
         }
 
-        if (partido.visita && partido.visita.trim()) {
-          nombresEquipos.add(partido.visita.trim());
+        if (partido.visitante && partido.visitante.trim()) {
+          nombresEquipos.add(partido.visitante.trim());
         }
       });
 
@@ -112,14 +166,25 @@ export default function Partidos() {
       setEquiposDisponibles(listaEquipos);
 
       console.log(
-        "Equipos cargados desde partidos_historicos:",
-        listaEquipos.length
+        "Temporada utilizada para catálogo:",
+        id
       );
+
+      console.log(
+        "Equipos obtenidos:",
+        listaEquipos
+      );
+
     } catch (error) {
-      console.error("Error al cargar equipos históricos:", error);
+      console.error(
+        "Error al cargar equipos de la temporada anterior:",
+        error
+      );
+
+      setEquiposDisponibles([]);
 
       alert(
-        "No fue posible cargar los equipos del histórico: " +
+        "No fue posible cargar los equipos de la temporada anterior: " +
           error.message
       );
     } finally {
@@ -128,7 +193,7 @@ export default function Partidos() {
   };
 
   // =====================================================
-  // CARGAR JORNADAS DE LA TEMPORADA
+  // CARGAR JORNADAS DE LA TEMPORADA SELECCIONADA
   // =====================================================
 
   const cargarJornadasTemporada = async (id) => {
@@ -153,6 +218,7 @@ export default function Partidos() {
       if (error) throw error;
 
       setJornadas(data || []);
+
     } catch (error) {
       console.error("Error al cargar jornadas:", error);
 
@@ -206,6 +272,11 @@ export default function Partidos() {
       return;
     }
 
+    if (equiposDisponibles.length === 0) {
+      alert("No hay equipos disponibles para seleccionar.");
+      return;
+    }
+
     const jornadaSeleccionada = jornadas.find(
       (jornada) => String(jornada.id) === String(jornadaId)
     );
@@ -238,8 +309,11 @@ export default function Partidos() {
       return;
     }
 
+    // Validar que no juegue un equipo contra sí mismo.
     const partidoInvalido = registros.find(
-      (partido) => partido.local === partido.visitante
+      (partido) =>
+        partido.local.toLowerCase() ===
+        partido.visitante.toLowerCase()
     );
 
     if (partidoInvalido) {
@@ -247,8 +321,7 @@ export default function Partidos() {
       return;
     }
 
-    // Evitar que un equipo aparezca en dos partidos
-    // de la misma jornada.
+    // Evitar que un equipo aparezca en dos partidos.
     const equiposUtilizados = new Set();
 
     for (const partido of registros) {
@@ -288,6 +361,7 @@ export default function Partidos() {
           visitante: "",
         }))
       );
+
     } catch (error) {
       console.error("Error al guardar partidos:", error);
 
@@ -408,11 +482,11 @@ export default function Partidos() {
         </div>
       </div>
 
-      {/* INFORMACIÓN DE TEMPORADA */}
+      {/* INFORMACIÓN DE TEMPORADAS */}
 
       {temporadaActual && (
-        <div className="p-3 mb-6 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-sm">
-          <strong>Temporada:</strong>{" "}
+        <div className="p-3 mb-4 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-sm">
+          <strong>Temporada de captura:</strong>{" "}
           {temporadaActual.nombre ||
             `Temporada ${temporadaActual.id}`}
 
@@ -421,29 +495,23 @@ export default function Partidos() {
               ● ACTIVA
             </span>
           )}
-
-          <p className="mt-1">
-            Las jornadas pertenecen a esta temporada. El
-            catálogo de equipos se obtiene del histórico general.
-          </p>
         </div>
       )}
 
-      {/* ESTADO DEL CATÁLOGO */}
+      {temporadaEquipos && (
+        <div className="p-3 mb-5 rounded-lg border border-gray-200 bg-gray-50 text-gray-700 text-sm">
+          <strong>Catálogo de equipos:</strong>{" "}
+          {temporadaEquipos.nombre ||
+            `Temporada ${temporadaEquipos.id}`}
+          <br />
+          <strong>Equipos disponibles:</strong>{" "}
+          {cargandoEquipos
+            ? "Cargando..."
+            : equiposDisponibles.length}
+        </div>
+      )}
 
-      <div className="mb-5 p-3 rounded border bg-gray-50 text-sm text-gray-700">
-        {cargandoEquipos ? (
-          "Cargando equipos del histórico..."
-        ) : (
-          <>
-            <strong>Equipos disponibles:</strong>{" "}
-            {equiposDisponibles.length}
-            {equiposDisponibles.length > 0
-              ? " equipos cargados desde partidos históricos."
-              : " No se encontraron equipos."}
-          </>
-        )}
-      </div>
+      {/* ESTADO DE CARGA */}
 
       {cargandoJornadas && (
         <p className="mb-4 text-gray-600">
@@ -459,7 +527,20 @@ export default function Partidos() {
           </div>
         )}
 
-      {/* PARTIDOS */}
+      {cargandoEquipos && (
+        <p className="mb-4 text-gray-600">
+          Cargando equipos de la temporada anterior...
+        </p>
+      )}
+
+      {!cargandoEquipos &&
+        equiposDisponibles.length === 0 && (
+          <div className="p-3 mb-4 rounded bg-red-50 text-red-700">
+            No se encontraron equipos en la temporada anterior.
+          </div>
+        )}
+
+      {/* FORMULARIO DE PARTIDOS */}
 
       <div className="flex flex-col gap-3">
         {partidos.map((partido, index) => (
@@ -538,7 +619,7 @@ export default function Partidos() {
         ))}
       </div>
 
-      {/* GUARDAR */}
+      {/* BOTÓN GUARDAR */}
 
       <button
         onClick={guardarPartidos}
