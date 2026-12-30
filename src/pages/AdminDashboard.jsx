@@ -35,6 +35,12 @@ export default function AdminDashboard() {
   const [modalReportePersonalizado, setModalReportePersonalizado] = useState(false);
   const [exportandoReporte, setExportandoReporte] = useState(false);
 
+  // Reporte de ganadores por jornada de una temporada completa
+  const [temporadas, setTemporadas] = useState([]);
+  const [temporadaReporteId, setTemporadaReporteId] = useState("");
+  const [modalReporteXJornada, setModalReporteXJornada] = useState(false);
+  const [exportandoXJornada, setExportandoXJornada] = useState(false);
+
   const [cargando, setCargando] = useState(true);
 
   const [modalPDFAbierto, setModalPDFAbierto] = useState(false);
@@ -118,11 +124,12 @@ export default function AdminDashboard() {
         return allData;
       };
 
-      const [jornadasRes, jornadaActivaRes, participantesRes, perfilesRes] = await Promise.all([
-        supabase.from("jornadas").select("id, nombre, activa, fecha_limite").order("id", { ascending: true }),
+      const [jornadasRes, jornadaActivaRes, participantesRes, perfilesRes, temporadasRes] = await Promise.all([
+        supabase.from("jornadas").select("id, nombre, activa, fecha_limite, temporada_id").order("id", { ascending: true }),
         supabase.from("jornadas").select("id, nombre").eq("activa", true).single(),
         supabase.from("profiles").select("*", { count: "exact", head: true }),
-        supabase.from("profiles").select("id, nombre, nombre_usuario, email, rol, solo_survivor")
+        supabase.from("profiles").select("id, nombre, nombre_usuario, email, rol, solo_survivor"),
+        supabase.from("temporadas").select("id, nombre, activa, fecha_inicio").order("id", { ascending: false })
       ]);
 
       const [todasQuinielas, todosSurvivor, todosPartidos] = await Promise.all([
@@ -136,6 +143,7 @@ export default function AdminDashboard() {
       const perfilesData = perfilesRes.data || [];
 
       setJornadas(jornadasData);
+      setTemporadas(temporadasRes.data || []);
       setJornadaActiva(jornadaActivaData);
       setParticipantes(participantesRes.count || 0);
       if (jornadaActivaData) setJornadaSeleccionada(jornadaActivaData.id);
@@ -878,6 +886,125 @@ export default function AdminDashboard() {
   };
 
   //---------------------------------------
+  // REPORTE X JORNADA: GANADORES DE QUINIELA POR TEMPORADA
+  //---------------------------------------
+  const abrirModalReporteXJornada = () => {
+    if (temporadas.length === 0) {
+      alert("No hay temporadas registradas en Supabase.");
+      return;
+    }
+    const temporadaActiva = temporadas.find(t => t.activa === true);
+    setTemporadaReporteId(String(temporadaActiva?.id ?? temporadas[0].id));
+    setModalReporteXJornada(true);
+  };
+
+  const exportarReporteXJornadaJPG = async () => {
+    if (!temporadaReporteId) {
+      alert("Selecciona una temporada.");
+      return;
+    }
+
+    setExportandoXJornada(true);
+    let contenedor = null;
+    const escaparHTML = (valor) => String(valor ?? "").replace(/[&<>"']/g, caracter => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[caracter]));
+
+    try {
+      const temporada = temporadas.find(t => String(t.id) === String(temporadaReporteId));
+      const { data: jornadasTemporada, error: errorJornadas } = await supabase
+        .from("jornadas")
+        .select("id, nombre, temporada_id")
+        .eq("temporada_id", Number(temporadaReporteId))
+        .order("id", { ascending: true });
+
+      if (errorJornadas) throw errorJornadas;
+      if (!jornadasTemporada?.length) {
+        alert("La temporada seleccionada todavía no tiene jornadas.");
+        return;
+      }
+
+      const cargarTodasLasFilas = async (crearConsulta) => {
+        const filas = [];
+        let desde = 0;
+        const tamano = 1000;
+        while (true) {
+          const { data, error } = await crearConsulta().range(desde, desde + tamano - 1);
+          if (error) throw error;
+          filas.push(...(data || []));
+          if (!data || data.length < tamano) break;
+          desde += tamano;
+        }
+        return filas;
+      };
+
+      const [partidosTemporada, quinielasTemporada, perfilesRes] = await Promise.all([
+        cargarTodasLasFilas(() => supabase.from("partidos").select("id, jornada_id, local, visitante, resultado, pospuesto").in("jornada_id", jornadasTemporada.map(j => j.id)).order("id", { ascending: true })),
+        cargarTodasLasFilas(() => supabase.from("quinielas").select("jornada_id, usuario_id, partido_id, pronostico").in("jornada_id", jornadasTemporada.map(j => j.id)).order("partido_id", { ascending: true })),
+        supabase.from("profiles").select("id, nombre, nombre_usuario, nombre_completo, email, rol, solo_survivor")
+      ]);
+      if (perfilesRes.error) throw perfilesRes.error;
+
+      const perfiles = (perfilesRes.data || []).filter(p => !esAdmin(p) && p.solo_survivor !== true);
+      const nombrePorId = Object.fromEntries(perfiles.map(p => [p.id, getNombreUsuario(p) || p.nombre_completo || "Usuario"]));
+      const resumen = jornadasTemporada.map(jornada => {
+        const partidos = (partidosTemporada || []).filter(p => String(p.jornada_id) === String(jornada.id) && !p.pospuesto && p.resultado);
+        const pronosticos = (quinielasTemporada || []).filter(q => String(q.jornada_id) === String(jornada.id));
+        const aciertosPorUsuario = new Map();
+
+        pronosticos.forEach(q => {
+          if (!nombrePorId[q.usuario_id]) return;
+          const partido = partidos.find(p => String(p.id) === String(q.partido_id));
+          if (partido && q.pronostico === partido.resultado) {
+            aciertosPorUsuario.set(q.usuario_id, (aciertosPorUsuario.get(q.usuario_id) || 0) + 1);
+          }
+        });
+
+        const mayorAcierto = Math.max(0, ...aciertosPorUsuario.values());
+        const ganadores = mayorAcierto > 0
+          ? [...aciertosPorUsuario.entries()].filter(([, aciertos]) => aciertos === mayorAcierto).map(([id]) => nombrePorId[id])
+          : [];
+        return { ...jornada, mayorAcierto, ganadores, partidosConResultado: partidos.length };
+      });
+
+      contenedor = document.createElement("div");
+      contenedor.style.cssText = "position:fixed;left:-10000px;top:0;width:1100px;padding:42px;background:#fff;color:#111827;font-family:Arial,sans-serif;z-index:-1;";
+      const tarjetas = resumen.map((j, index) => {
+        const ganadorTexto = j.ganadores.length ? j.ganadores.map(escaparHTML).join(", ") : (j.partidosConResultado === 0 ? "Sin resultados capturados" : "Sin aciertos registrados");
+        return `<div style="box-sizing:border-box;border:1px solid #d1d5db;border-radius:12px;padding:18px;margin:8px;width:calc(33.333% - 16px);min-height:145px;background:${j.ganadores.length ? "#f0fdf4" : "#f9fafb"};">
+          <div style="font-size:15px;font-weight:700;color:#374151;">${escaparHTML(j.nombre || `Jornada ${index + 1}`)}</div>
+          <div style="font-size:28px;font-weight:800;color:${j.ganadores.length ? "#15803d" : "#6b7280"};margin:12px 0 8px;">${j.mayorAcierto} aciertos</div>
+          <div style="font-size:15px;line-height:1.4;">${ganadorTexto}</div>
+        </div>`;
+      }).join("");
+
+      contenedor.innerHTML = `
+        <div style="text-align:center;border-bottom:3px solid #16a34a;padding-bottom:20px;margin-bottom:24px;">
+          <div style="font-size:34px;font-weight:800;">🏆 Ganadores por Jornada</div>
+          <div style="font-size:22px;color:#4b5563;margin-top:8px;">${escaparHTML(temporada?.nombre || "Temporada")}</div>
+          <div style="font-size:13px;color:#6b7280;margin-top:6px;">Resultados de Quiniela · Temporada completa</div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;margin:-8px;">${tarjetas}</div>
+        <div style="margin-top:24px;text-align:center;color:#6b7280;font-size:12px;">Reporte generado el ${new Date().toLocaleDateString("es-MX")}</div>`;
+
+      document.body.appendChild(contenedor);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const canvas = await html2canvas(contenedor, { scale: 2, backgroundColor: "#ffffff", logging: false, useCORS: true });
+      const enlace = document.createElement("a");
+      enlace.download = `Ganadores_por_Jornada_${String(temporada?.nombre || "Temporada").replace(/[^a-z0-9_-]/gi, "_")}.jpg`;
+      enlace.href = canvas.toDataURL("image/jpeg", 0.95);
+      enlace.click();
+      setModalReporteXJornada(false);
+    } catch (error) {
+      console.error("Error al generar reporte X Jornada:", error);
+      alert("No se pudo generar el JPG: " + (error.message || "Error desconocido"));
+    } finally {
+      if (contenedor?.parentNode) contenedor.parentNode.removeChild(contenedor);
+      setExportandoXJornada(false);
+    }
+  };
+
+  //---------------------------------------
   // INTERFAZ
   //---------------------------------------
   if (cargando) {
@@ -962,7 +1089,7 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      <div className="mb-8">
+      <div className="mb-8 flex flex-wrap gap-3">
         <button
           type="button"
           onClick={() => setModalReportePersonalizado(true)}
@@ -970,7 +1097,42 @@ export default function AdminDashboard() {
         >
           📊 Personalizado
         </button>
+        <button
+          type="button"
+          onClick={abrirModalReporteXJornada}
+          className="bg-emerald-700 text-white px-5 py-3 rounded-lg font-semibold hover:bg-emerald-800 transition"
+        >
+          🏆 X Jornada
+        </button>
       </div>
+
+      {modalReporteXJornada && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+            <div className="flex justify-between items-center mb-5">
+              <h2 className="text-xl font-bold text-gray-800">🏆 Reporte X Jornada</h2>
+              <button type="button" onClick={() => setModalReporteXJornada(false)} className="text-gray-500 hover:text-gray-800 text-2xl">×</button>
+            </div>
+            <p className="text-sm text-gray-600 mb-3">Selecciona la temporada. Se incluirán todas sus jornadas, desde la fase regular hasta las finales.</p>
+            <label className="block text-sm font-semibold text-gray-700 mb-2">Temporada</label>
+            <select
+              value={temporadaReporteId}
+              onChange={e => setTemporadaReporteId(e.target.value)}
+              className="w-full border rounded-lg px-3 py-3 bg-white mb-6"
+            >
+              {temporadas.map(temporada => (
+                <option key={temporada.id} value={temporada.id}>{temporada.nombre}{temporada.activa ? " (Activa)" : ""}</option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setModalReporteXJornada(false)} className="px-4 py-2 rounded border hover:bg-gray-50">Cancelar</button>
+              <button type="button" onClick={exportarReporteXJornadaJPG} disabled={!temporadaReporteId || exportandoXJornada} className="bg-emerald-700 text-white px-4 py-2 rounded font-semibold hover:bg-emerald-800 disabled:opacity-50">
+                {exportandoXJornada ? "Generando JPG..." : "Generar JPG"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {modalReportePersonalizado && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
