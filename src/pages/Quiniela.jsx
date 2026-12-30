@@ -53,6 +53,48 @@ export default function Quiniela() {
   }, [cargandoPerfil, modalidad, navigate]);
 
   // =====================================================
+  // ACTUALIZAR AUTOMÁTICAMENTE EL ESTADO DE CIERRE
+  // =====================================================
+
+  useEffect(() => {
+    if (!jornadaActiva) {
+      setJornadaCerrada(false);
+      setPuedeCambiarModalidad(false);
+      return;
+    }
+
+    let cancelado = false;
+
+    const revisarCierre = async () => {
+      try {
+        const horaMexico = await obtenerHoraMexico();
+
+        const cerrada =
+          jornadaActiva.activa !== true ||
+          !jornadaActiva.fecha_limite ||
+          horaMexico.getTime() >=
+            new Date(jornadaActiva.fecha_limite).getTime();
+
+        if (!cancelado) {
+          setJornadaCerrada(cerrada);
+          setPuedeCambiarModalidad(!cerrada);
+        }
+      } catch (error) {
+        console.error("Error revisando cierre de jornada:", error);
+      }
+    };
+
+    revisarCierre();
+
+    const intervalo = setInterval(revisarCierre, 30000);
+
+    return () => {
+      cancelado = true;
+      clearInterval(intervalo);
+    };
+  }, [jornadaActiva]);
+
+  // =====================================================
   // CARGA INICIAL
   // =====================================================
 
@@ -73,12 +115,14 @@ export default function Quiniela() {
         return;
       }
 
-      // Buscar temporada activa.
-      const { data: temporadas, error: errorTemporada } =
-        await supabase
-          .from("temporadas")
-          .select("id")
-          .eq("activa", true);
+      // Buscar exclusivamente la temporada activa.
+      const {
+        data: temporadas,
+        error: errorTemporada
+      } = await supabase
+        .from("temporadas")
+        .select("id")
+        .eq("activa", true);
 
       if (errorTemporada) throw errorTemporada;
 
@@ -86,6 +130,16 @@ export default function Quiniela() {
         setMensajeModalidad(
           "No existe una temporada activa válida. Contacta al administrador."
         );
+
+        setTemporadaId(null);
+        setJornadaActiva(null);
+        setJornadaCerrada(false);
+        setPuedeCambiarModalidad(false);
+        setPartidos([]);
+        setPronosticos({});
+        setQuinielaGuardada([]);
+        setJornadas([]);
+
         return;
       }
 
@@ -108,60 +162,92 @@ export default function Quiniela() {
 
       setModalidad(participacion?.modalidad || null);
 
-      // Consultar jornadas para el PDF.
-      const { data: todasJornadas, error: errorJornadas } =
-        await supabase
-          .from("jornadas")
-          .select("*")
-          .order("id", { ascending: false });
+      // =================================================
+      // CONSULTAR JORNADAS SOLO DE LA TEMPORADA ACTIVA
+      // =================================================
+
+      const {
+        data: todasJornadas,
+        error: errorJornadas
+      } = await supabase
+        .from("jornadas")
+        .select("*")
+        .eq("temporada_id", temporada.id)
+        .order("id", { ascending: false });
 
       if (errorJornadas) throw errorJornadas;
 
-      if (todasJornadas) {
-        const cerradas = todasJornadas.filter((j) => {
-          if (!j.fecha_limite) return false;
+      const jornadasTemporada = todasJornadas || [];
 
-          return (
-            ahora.getTime() >= new Date(j.fecha_limite).getTime()
-          );
-        });
+      // Para el PDF se muestran las jornadas cerradas
+      // de esta temporada, incluidas las cerradas manualmente.
+      const jornadasCerradas = jornadasTemporada.filter((j) => {
+        return (
+          j.activa !== true ||
+          !j.fecha_limite ||
+          ahora.getTime() >=
+            new Date(j.fecha_limite).getTime()
+        );
+      });
 
-        setJornadas(cerradas);
+      setJornadas(jornadasCerradas);
 
-        if (cerradas.length > 0) {
-          setJornadaSeleccionadaPDF(
-            cerradas[0].id.toString()
-          );
-        }
+      if (jornadasCerradas.length > 0) {
+        setJornadaSeleccionadaPDF(
+          jornadasCerradas[0].id.toString()
+        );
+      } else {
+        setJornadaSeleccionadaPDF("");
       }
 
-      // Consultar jornada activa de la temporada.
-      const { data: activa, error: errorActiva } = await supabase
-        .from("jornadas")
-        .select("*")
-        .eq("activa", true)
-        .eq("temporada_id", temporada.id)
-        .maybeSingle();
+      // =================================================
+      // IDENTIFICAR JORNADA QUE SE DEBE MOSTRAR
+      // =================================================
 
-      if (errorActiva) throw errorActiva;
+      const jornadasActivas = jornadasTemporada.filter(
+        (j) => j.activa === true
+      );
 
-      if (activa) {
-        setJornadaActiva(activa);
+      if (jornadasActivas.length > 1) {
+        throw new Error(
+          "Hay más de una jornada activa en esta temporada. Contacta al administrador."
+        );
+      }
 
-        const cerrada = activa.fecha_limite
-          ? ahora.getTime() >= new Date(activa.fecha_limite).getTime()
-          : false;
+      // Si hay jornada activa, se muestra esa.
+      // Si no hay, se muestra la última jornada creada.
+      const jornada =
+        jornadasActivas[0] ||
+        jornadasTemporada[0] ||
+        null;
 
-        setJornadaCerrada(cerrada);
-        setPuedeCambiarModalidad(!cerrada);
-
-        await cargarMiQuiniela(activa.id);
-        await cargarPartidos(activa.id);
-      } else {
-        setPuedeCambiarModalidad(false);
+      if (!jornada) {
         setJornadaActiva(null);
         setJornadaCerrada(false);
+        setPuedeCambiarModalidad(false);
+        setPartidos([]);
+        setPronosticos({});
+        setQuinielaGuardada([]);
+
+        return;
       }
+
+      setJornadaActiva(jornada);
+
+      const cerrada =
+        jornada.activa !== true ||
+        !jornada.fecha_limite ||
+        ahora.getTime() >=
+          new Date(jornada.fecha_limite).getTime();
+
+      setJornadaCerrada(cerrada);
+      setPuedeCambiarModalidad(!cerrada);
+
+      // IMPORTANTE:
+      // También se cargan partidos y pronósticos cuando
+      // la jornada está cerrada. Solo se bloquea su edición.
+      await cargarMiQuiniela(jornada.id);
+      await cargarPartidos(jornada.id);
 
     } catch (error) {
       console.error("Error cargando datos iniciales:", error);
@@ -180,17 +266,22 @@ export default function Quiniela() {
   // =====================================================
 
   const cargarPartidos = async (jornadaId) => {
-    if (!jornadaId) return;
+    if (!jornadaId) {
+      setPartidos([]);
+      return;
+    }
 
     const { data, error } = await supabase
       .from("partidos")
       .select(
         "id, jornada_id, jornada_original, local, visitante, resultado, pospuesto, reactivado"
       )
-      .eq("jornada_id", jornadaId);
+      .eq("jornada_id", jornadaId)
+      .order("id");
 
     if (error) {
       console.error("Error cargando partidos:", error);
+      setPartidos([]);
       return;
     }
 
@@ -206,7 +297,11 @@ export default function Quiniela() {
       data: { user }
     } = await supabase.auth.getUser();
 
-    if (!user || !jornadaId) return;
+    if (!user || !jornadaId) {
+      setQuinielaGuardada([]);
+      setPronosticos({});
+      return;
+    }
 
     const { data, error } = await supabase
       .from("quinielas")
@@ -216,6 +311,8 @@ export default function Quiniela() {
 
     if (error) {
       console.error("Error cargando quiniela:", error);
+      setQuinielaGuardada([]);
+      setPronosticos({});
       return;
     }
 
@@ -244,6 +341,36 @@ export default function Quiniela() {
     }
 
     if (modalidad === nuevaModalidad) return;
+
+    // La selección inicial y los cambios requieren
+    // una jornada vigente y abierta.
+    if (
+      !jornadaActiva ||
+      jornadaActiva.activa !== true ||
+      jornadaCerrada ||
+      !jornadaActiva.fecha_limite
+    ) {
+      alert(
+        "🔒 No puedes elegir o cambiar tu modalidad porque la jornada está cerrada o no existe una jornada abierta."
+      );
+      return;
+    }
+
+    const horaMexico = await obtenerHoraMexico();
+
+    if (
+      horaMexico.getTime() >=
+      new Date(jornadaActiva.fecha_limite).getTime()
+    ) {
+      setJornadaCerrada(true);
+      setPuedeCambiarModalidad(false);
+
+      alert(
+        "🔒 El plazo para elegir o cambiar tu modalidad ha terminado."
+      );
+
+      return;
+    }
 
     if (modalidad && !puedeCambiarModalidad) {
       alert(
@@ -337,6 +464,13 @@ export default function Quiniela() {
   // =====================================================
 
   const actualizarPronostico = (partidoId, valor) => {
+    if (
+      jornadaCerrada ||
+      jornadaActiva?.activa !== true
+    ) {
+      return;
+    }
+
     setPronosticos({
       ...pronosticos,
       [partidoId]: valor
@@ -355,7 +489,41 @@ export default function Quiniela() {
       return;
     }
 
+    if (!jornadaActiva) {
+      alert("No existe una jornada para guardar.");
+      return;
+    }
+
+    if (
+      jornadaActiva.activa !== true ||
+      jornadaCerrada ||
+      !jornadaActiva.fecha_limite
+    ) {
+      setJornadaCerrada(true);
+      setPuedeCambiarModalidad(false);
+
+      alert(
+        "🔒 La jornada ya fue cerrada. No se permiten modificaciones."
+      );
+
+      return;
+    }
+
     const horaMexico = await obtenerHoraMexico();
+
+    if (
+      horaMexico.getTime() >=
+      new Date(jornadaActiva.fecha_limite).getTime()
+    ) {
+      setJornadaCerrada(true);
+      setPuedeCambiarModalidad(false);
+
+      alert(
+        "🔒 El plazo para guardar tu quiniela ha terminado."
+      );
+
+      return;
+    }
 
     const {
       data: { user }
@@ -367,18 +535,6 @@ export default function Quiniela() {
       );
 
       navigate("/");
-      return;
-    }
-
-    if (!jornadaActiva) {
-      alert("No existe una jornada activa.");
-      return;
-    }
-
-    if (jornadaCerrada) {
-      alert(
-        "🔒 La jornada ya fue cerrada. No se permiten modificaciones."
-      );
       return;
     }
 
@@ -448,26 +604,40 @@ export default function Quiniela() {
       (j) => j.id.toString() === jornadaSeleccionadaPDF
     );
 
+    if (!jornadaAExportar) {
+      alert("La jornada seleccionada no está disponible.");
+      return;
+    }
+
     try {
       setCargandoPDF(true);
 
       const { default: jsPDF } = await import("jspdf");
       const { default: autoTable } = await import("jspdf-autotable");
 
-      const { data: partidosData } = await supabase
-        .from("partidos")
-        .select("id, local, visitante, resultado")
-        .eq("jornada_id", jornadaSeleccionadaPDF)
-        .order("id");
+      const { data: partidosData, error: errorPartidos } =
+        await supabase
+          .from("partidos")
+          .select("id, local, visitante, resultado")
+          .eq("jornada_id", jornadaSeleccionadaPDF)
+          .order("id");
 
-      const { data: quinielasData } = await supabase
-        .from("quinielas")
-        .select("usuario_id, partido_id, pronostico")
-        .eq("jornada_id", jornadaSeleccionadaPDF);
+      if (errorPartidos) throw errorPartidos;
 
-      const { data: perfiles } = await supabase
-        .from("profiles")
-        .select("id, nombre, nombre_usuario, nombre_completo");
+      const { data: quinielasData, error: errorQuinielas } =
+        await supabase
+          .from("quinielas")
+          .select("usuario_id, partido_id, pronostico")
+          .eq("jornada_id", jornadaSeleccionadaPDF);
+
+      if (errorQuinielas) throw errorQuinielas;
+
+      const { data: perfiles, error: errorPerfiles } =
+        await supabase
+          .from("profiles")
+          .select("id, nombre, nombre_usuario, nombre_completo");
+
+      if (errorPerfiles) throw errorPerfiles;
 
       const usuarios = [
         ...new Set(
@@ -545,11 +715,7 @@ export default function Quiniela() {
       doc.setFontSize(18);
 
       doc.text(
-        `Quinielas - ${
-          jornadaAExportar
-            ? jornadaAExportar.nombre
-            : `Jornada ${jornadaSeleccionadaPDF}`
-        }`,
+        `Quinielas - ${jornadaAExportar.nombre}`,
         14,
         15
       );
@@ -601,9 +767,8 @@ export default function Quiniela() {
         }
       });
 
-      const nombreArchivo = jornadaAExportar
-        ? `Quinielas_${jornadaAExportar.nombre.replace(/\s+/g, "_")}.pdf`
-        : `Quinielas_Jornada_${jornadaSeleccionadaPDF}.pdf`;
+      const nombreArchivo =
+        `Quinielas_${jornadaAExportar.nombre.replace(/\s+/g, "_")}.pdf`;
 
       doc.save(nombreArchivo);
 
@@ -639,6 +804,12 @@ export default function Quiniela() {
   // =====================================================
 
   if (!modalidad) {
+    const puedeElegirModalidad =
+      !!jornadaActiva &&
+      jornadaActiva.activa === true &&
+      !jornadaCerrada &&
+      !!jornadaActiva.fecha_limite;
+
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-8 max-w-lg w-full">
@@ -654,6 +825,24 @@ export default function Quiniela() {
               Selecciona cómo deseas participar esta temporada.
             </p>
           </div>
+
+          {!puedeElegirModalidad && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-5 text-red-800 text-sm font-medium">
+              <p className="font-black mb-1">
+                🔒 Selección de modalidad cerrada
+              </p>
+
+              {jornadaActiva ? (
+                <p>
+                  La jornada actual ya está cerrada. No es posible elegir una modalidad hasta que exista una nueva jornada abierta.
+                </p>
+              ) : (
+                <p>
+                  No hay una jornada abierta en la temporada actual. Podrás elegir tu modalidad cuando el administrador habilite una jornada.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="space-y-4">
 
@@ -680,8 +869,11 @@ export default function Quiniela() {
               <button
                 key={opcion.id}
                 onClick={() => elegirModalidad(opcion.id)}
-                disabled={guardandoModalidad}
-                className="w-full text-left border-2 border-slate-200 rounded-2xl p-5 hover:border-orange-400 hover:bg-orange-50 transition-all disabled:opacity-50"
+                disabled={
+                  guardandoModalidad ||
+                  !puedeElegirModalidad
+                }
+                className="w-full text-left border-2 border-slate-200 rounded-2xl p-5 hover:border-orange-400 hover:bg-orange-50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <div className="flex items-center gap-4">
                   <span className="text-3xl">
@@ -726,6 +918,8 @@ export default function Quiniela() {
 
   const puedeGuardar =
     !jornadaCerrada &&
+    jornadaActiva?.activa === true &&
+    !!jornadaActiva?.fecha_limite &&
     (modalidad === "ambas" || modalidad === "quiniela");
 
   const pronosticosCompletados =
@@ -747,6 +941,17 @@ export default function Quiniela() {
     survivor: "Solo Survivor"
   };
 
+  const fechaLimiteFormateada = jornadaActiva?.fecha_limite
+    ? new Date(jornadaActiva.fecha_limite).toLocaleString(
+        "es-MX",
+        {
+          timeZone: "America/Mexico_City",
+          dateStyle: "medium",
+          timeStyle: "short"
+        }
+      )
+    : "No definida";
+
   // =====================================================
   // INTERFAZ PRINCIPAL
   // =====================================================
@@ -766,13 +971,21 @@ export default function Quiniela() {
             </h1>
 
             {jornadaActiva && (
-              <p className="text-slate-500 font-medium mt-1 flex items-center gap-2">
+              <div className="text-slate-500 font-medium mt-2 flex flex-wrap items-center gap-2">
                 <span className="bg-slate-900 text-white text-xs font-bold px-2 py-0.5 rounded uppercase tracking-wide">
                   {jornadaActiva.nombre}
                 </span>
 
-                <span>Jornada Activa</span>
-              </p>
+                {jornadaCerrada ? (
+                  <span className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-full px-3 py-1">
+                    🔒 Jornada cerrada
+                  </span>
+                ) : (
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-3 py-1">
+                    🟢 Jornada abierta
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
@@ -812,6 +1025,82 @@ export default function Quiniela() {
           </div>
         </div>
 
+        {/* ESTADO Y FECHA DE CIERRE */}
+
+        {jornadaActiva && (
+          <div
+            className={`rounded-2xl border p-5 ${
+              jornadaCerrada
+                ? "bg-red-50 border-red-200"
+                : "bg-emerald-50 border-emerald-200"
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+
+              <div>
+                <p
+                  className={`text-xs font-black uppercase tracking-wider ${
+                    jornadaCerrada
+                      ? "text-red-700"
+                      : "text-emerald-700"
+                  }`}
+                >
+                  Estado de la jornada
+                </p>
+
+                <h2
+                  className={`text-xl font-black mt-1 ${
+                    jornadaCerrada
+                      ? "text-red-900"
+                      : "text-emerald-900"
+                  }`}
+                >
+                  {jornadaCerrada
+                    ? "Jornada cerrada"
+                    : "Jornada abierta"}
+                </h2>
+              </div>
+
+              <div className="text-sm">
+                <p className="font-bold text-slate-600">
+                  Cierre de jornada y pronósticos
+                </p>
+
+                <p className="font-black text-slate-900 mt-1">
+                  {fechaLimiteFormateada}
+                </p>
+              </div>
+
+            </div>
+
+            <p
+              className={`text-sm mt-3 ${
+                jornadaCerrada
+                  ? "text-red-800"
+                  : "text-emerald-800"
+              }`}
+            >
+              {jornadaCerrada
+                ? jornadaActiva.activa !== true
+                  ? "El administrador cerró esta jornada. Tus pronósticos y resultados siguen disponibles, pero ya no pueden modificarse."
+                  : "El tiempo para elegir tus pronósticos terminó. La jornada está cerrada. Tus datos permanecen disponibles."
+                : "Puedes realizar y modificar tus pronósticos hasta la fecha y hora indicadas. Este es también el cierre de la jornada."}
+            </p>
+          </div>
+        )}
+
+        {!jornadaActiva && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-amber-900">
+            <p className="font-black">
+              No hay jornadas disponibles
+            </p>
+
+            <p className="text-sm mt-1">
+              No se ha creado una jornada en la temporada activa.
+            </p>
+          </div>
+        )}
+
         {/* MODALIDAD ACTUAL Y CAMBIO */}
 
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
@@ -843,7 +1132,7 @@ export default function Quiniela() {
           {puedeCambiarModalidad && (
             <>
               <p className="text-sm text-slate-500 mb-3">
-                Puedes cambiar tu modalidad antes del cierre de selecciones de la jornada activa.
+                Puedes cambiar tu modalidad antes del cierre de la jornada.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -893,7 +1182,7 @@ export default function Quiniela() {
 
           {!puedeCambiarModalidad && jornadaActiva && (
             <p className="text-sm text-slate-500">
-              La fecha límite de la jornada ya pasó. Tu modalidad queda bloqueada hasta la siguiente oportunidad habilitada.
+              La jornada está cerrada. Tu modalidad queda bloqueada hasta la siguiente oportunidad habilitada.
             </p>
           )}
 
@@ -1083,171 +1372,180 @@ export default function Quiniela() {
 
         {/* PARTIDOS */}
 
-        <div className="space-y-4 mt-8">
+        {jornadaActiva && (
+          <div className="space-y-4 mt-8">
 
-          {partidos.map((partido, index) => {
-            const estaPospuesto =
-              partido.pospuesto && !partido.reactivado;
+            {partidos.length === 0 && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-slate-500">
+                No hay partidos registrados en esta jornada.
+              </div>
+            )}
 
-            const estaReactivado = partido.reactivado;
-            const tieneResultado = !!partido.resultado;
+            {partidos.map((partido, index) => {
+              const estaPospuesto =
+                partido.pospuesto && !partido.reactivado;
 
-            const fueMovido =
-              partido.jornada_original &&
-              partido.jornada_original !== partido.jornada_id;
+              const estaReactivado = partido.reactivado;
+              const tieneResultado = !!partido.resultado;
 
-            const estaDeshabilitado =
-              jornadaCerrada ||
-              tieneResultado ||
-              estaPospuesto;
+              const fueMovido =
+                partido.jornada_original &&
+                partido.jornada_original !== partido.jornada_id;
 
-            return (
-              <div
-                key={partido.id}
-                className={`relative bg-white rounded-2xl border p-5 sm:p-6 transition-all duration-200 ${
-                  estaDeshabilitado
-                    ? "border-slate-200 bg-slate-50/50"
-                    : "border-slate-200 shadow-sm hover:shadow-md hover:border-orange-300"
-                } ${
-                  estaReactivado && !tieneResultado
-                    ? "ring-2 ring-emerald-500 ring-offset-2"
-                    : ""
-                }`}
-              >
+              const estaDeshabilitado =
+                jornadaCerrada ||
+                jornadaActiva.activa !== true ||
+                tieneResultado ||
+                estaPospuesto;
 
-                <span className="absolute -top-3 -left-3 bg-slate-900 text-white text-xs font-black w-8 h-8 rounded-full flex items-center justify-center shadow-md border-2 border-white">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
+              return (
+                <div
+                  key={partido.id}
+                  className={`relative bg-white rounded-2xl border p-5 sm:p-6 transition-all duration-200 ${
+                    estaDeshabilitado
+                      ? "border-slate-200 bg-slate-50/50"
+                      : "border-slate-200 shadow-sm hover:shadow-md hover:border-orange-300"
+                  } ${
+                    estaReactivado && !tieneResultado
+                      ? "ring-2 ring-emerald-500 ring-offset-2"
+                      : ""
+                  }`}
+                >
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pl-2 sm:pl-0">
+                  <span className="absolute -top-3 -left-3 bg-slate-900 text-white text-xs font-black w-8 h-8 rounded-full flex items-center justify-center shadow-md border-2 border-white">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
 
-                  <h3 className="text-lg sm:text-xl font-black text-slate-900 text-center sm:text-left tracking-tight">
-                    {partido.local.toUpperCase()}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pl-2 sm:pl-0">
 
-                    <span className="text-slate-400 font-medium text-base mx-1">
-                      vs
-                    </span>
+                    <h3 className="text-lg sm:text-xl font-black text-slate-900 text-center sm:text-left tracking-tight">
+                      {partido.local.toUpperCase()}
 
-                    {partido.visitante.toUpperCase()}
-                  </h3>
-
-                  <div className="flex flex-wrap justify-center sm:justify-end gap-2">
-
-                    {estaPospuesto && !fueMovido && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-orange-100 text-orange-700 border border-orange-200">
-                        ⏸️ Pospuesto
+                      <span className="text-slate-400 font-medium text-base mx-1">
+                        vs
                       </span>
-                    )}
 
-                    {fueMovido && !jornadaCerrada && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                        ⚠️ Reprogramado
-                      </span>
-                    )}
+                      {partido.visitante.toUpperCase()}
+                    </h3>
 
-                    {estaReactivado &&
-                      !tieneResultado &&
-                      !jornadaCerrada && (
-                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 border border-emerald-200 animate-pulse">
-                          ✅ Editable
+                    <div className="flex flex-wrap justify-center sm:justify-end gap-2">
+
+                      {estaPospuesto && !fueMovido && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-orange-100 text-orange-700 border border-orange-200">
+                          ⏸️ Pospuesto
                         </span>
                       )}
 
-                    {tieneResultado && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-700 border border-blue-200">
-                        🔒 Cerrado
-                      </span>
-                    )}
-
-                  </div>
-                </div>
-
-                {estaPospuesto && !fueMovido && (
-                  <div className="bg-orange-50 border-l-4 border-orange-400 p-3 mb-4 rounded-r-lg text-sm text-orange-800 flex items-start gap-2">
-                    <span className="text-lg">ℹ️</span>
-
-                    <span>
-                      Este partido fue pospuesto. No puedes hacer pronóstico hasta que sea reactivado.
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-3 gap-3 pl-2 sm:pl-0">
-
-                  {["L", "E", "V"].map((valor) => {
-                    const isSelected =
-                      pronosticos[partido.id] === valor;
-
-                    const labels = {
-                      L: "LOCAL",
-                      E: "EMPATE",
-                      V: "VISITANTE"
-                    };
-
-                    const colors = isSelected
-                      ? "bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-200 scale-[1.02]"
-                      : "bg-white border-slate-200 text-slate-600 hover:border-orange-400 hover:bg-orange-50";
-
-                    return (
-                      <label
-                        key={valor}
-                        className={`relative flex flex-col items-center justify-center py-4 px-2 rounded-xl border-2 font-black text-sm cursor-pointer transition-all duration-200 ${
-                          estaDeshabilitado
-                            ? "opacity-60 cursor-not-allowed bg-slate-100 border-slate-200 text-slate-400"
-                            : colors
-                        }`}
-                      >
-
-                        <input
-                          type="radio"
-                          name={`partido-${partido.id}`}
-                          value={valor}
-                          checked={isSelected}
-                          onChange={() =>
-                            actualizarPronostico(
-                              partido.id,
-                              valor
-                            )
-                          }
-                          disabled={estaDeshabilitado}
-                          className="sr-only"
-                        />
-
-                        <span className="tracking-wider text-sm sm:text-base">
-                          {labels[valor]}
+                      {fueMovido && !jornadaCerrada && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                          ⚠️ Reprogramado
                         </span>
+                      )}
 
-                        {isSelected && (
-                          <span className="absolute top-2 right-2 text-white">
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              className="h-5 w-5"
-                              viewBox="0 0 20 20"
-                              fill="currentColor"
-                            >
-                              <path
-                                fillRule="evenodd"
-                                d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 001.414 1.414l2 2a1 1 0 001.414 0l4-4z"
-                                clipRule="evenodd"
-                              />
-                            </svg>
+                      {estaReactivado &&
+                        !tieneResultado &&
+                        !jornadaCerrada && (
+                          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 border border-emerald-200 animate-pulse">
+                            ✅ Editable
                           </span>
                         )}
 
-                      </label>
-                    );
-                  })}
+                      {tieneResultado && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-700 border border-blue-200">
+                          🔒 Cerrado
+                        </span>
+                      )}
 
+                    </div>
+                  </div>
+
+                  {estaPospuesto && !fueMovido && (
+                    <div className="bg-orange-50 border-l-4 border-orange-400 p-3 mb-4 rounded-r-lg text-sm text-orange-800 flex items-start gap-2">
+                      <span className="text-lg">ℹ️</span>
+
+                      <span>
+                        Este partido fue pospuesto. No puedes hacer pronóstico hasta que sea reactivado.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-3 pl-2 sm:pl-0">
+
+                    {["L", "E", "V"].map((valor) => {
+                      const isSelected =
+                        pronosticos[partido.id] === valor;
+
+                      const labels = {
+                        L: "LOCAL",
+                        E: "EMPATE",
+                        V: "VISITANTE"
+                      };
+
+                      const colors = isSelected
+                        ? "bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-200 scale-[1.02]"
+                        : "bg-white border-slate-200 text-slate-600 hover:border-orange-400 hover:bg-orange-50";
+
+                      return (
+                        <label
+                          key={valor}
+                          className={`relative flex flex-col items-center justify-center py-4 px-2 rounded-xl border-2 font-black text-sm cursor-pointer transition-all duration-200 ${
+                            estaDeshabilitado
+                              ? "opacity-60 cursor-not-allowed bg-slate-100 border-slate-200 text-slate-400"
+                              : colors
+                          }`}
+                        >
+
+                          <input
+                            type="radio"
+                            name={`partido-${partido.id}`}
+                            value={valor}
+                            checked={isSelected}
+                            onChange={() =>
+                              actualizarPronostico(
+                                partido.id,
+                                valor
+                              )
+                            }
+                            disabled={estaDeshabilitado}
+                            className="sr-only"
+                          />
+
+                          <span className="tracking-wider text-sm sm:text-base">
+                            {labels[valor]}
+                          </span>
+
+                          {isSelected && (
+                            <span className="absolute top-2 right-2 text-white">
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                className="h-5 w-5"
+                                viewBox="0 0 20 20"
+                                fill="currentColor"
+                              >
+                                <path
+                                  fillRule="evenodd"
+                                  d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 101.414 1.414l1.172 1.172 3.707-3.707a1 1 0 00-1.414-1.414L9 10.586"
+                                  clipRule="evenodd"
+                                />
+                              </svg>
+                            </span>
+                          )}
+
+                        </label>
+                      );
+                    })}
+
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
 
-        </div>
+          </div>
+        )}
 
         {/* AVISO DE CIERRE */}
 
-        {jornadaCerrada && (
+        {jornadaCerrada && jornadaActiva && (
           <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center gap-3 text-red-800 font-bold mt-6">
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -1265,7 +1563,7 @@ export default function Quiniela() {
             </svg>
 
             <span>
-              La jornada ya fue cerrada. Todos los pronósticos están bloqueados.
+              La jornada ya fue cerrada. Tus pronósticos se conservan y puedes consultarlos, pero ya no se permiten modificaciones.
             </span>
           </div>
         )}
