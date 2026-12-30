@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 import { Link, useNavigate } from "react-router-dom";
@@ -6,6 +5,10 @@ import { obtenerHoraMexico } from "../services/horario";
 
 export default function Survivor() {
   const navigate = useNavigate();
+
+  const [temporadaId, setTemporadaId] = useState(null);
+  const [jornadasTemporada, setJornadasTemporada] = useState([]);
+  const [seleccionesTemporada, setSeleccionesTemporada] = useState([]);
 
   const [equiposDisponibles, setEquiposDisponibles] = useState([]);
   const [equipoSeleccionado, setEquipoSeleccionado] = useState("");
@@ -21,7 +24,6 @@ export default function Survivor() {
   const [mostrarReglas, setMostrarReglas] = useState(false);
   const [mostrarModalEliminado, setMostrarModalEliminado] = useState(false);
 
-  // NUEVOS ESTADOS: MODALIDAD
   const [modalidad, setModalidad] = useState(null);
   const [cargandoModalidad, setCargandoModalidad] = useState(true);
   const [guardandoModalidad, setGuardandoModalidad] = useState(false);
@@ -32,6 +34,7 @@ export default function Survivor() {
   }, []);
 
   const estaEliminado = vidasPerdidas >= 3;
+  const vidasRestantes = Math.max(0, 3 - vidasPerdidas);
 
   useEffect(() => {
     if (estaEliminado) {
@@ -40,7 +43,7 @@ export default function Survivor() {
   }, [estaEliminado]);
 
   // =====================================================
-  // CARGAR MODALIDAD DE LA TEMPORADA ACTIVA
+  // CARGAR USUARIO, TEMPORADA ACTIVA Y MODALIDAD
   // =====================================================
 
   const cargarModalidad = async () => {
@@ -74,11 +77,15 @@ export default function Survivor() {
         );
       }
 
+      const idTemporada = temporadas[0].id;
+
+      setTemporadaId(idTemporada);
+
       const { data: participacion, error: errorParticipacion } =
         await supabase
           .from("participacion_temporada")
           .select("modalidad")
-          .eq("temporada_id", temporadas[0].id)
+          .eq("temporada_id", idTemporada)
           .eq("usuario_id", user.id)
           .maybeSingle();
 
@@ -90,12 +97,15 @@ export default function Survivor() {
 
       setModalidad(modalidadActual);
 
-      // Si solamente participa en Quiniela, no debe permanecer en Survivor.
       if (modalidadActual === "quiniela") {
         navigate("/quiniela", { replace: true });
       }
 
-      return modalidadActual;
+      return {
+        user,
+        temporadaId: idTemporada,
+        modalidad: modalidadActual,
+      };
     } catch (error) {
       console.error("Error al cargar modalidad:", error);
       setErrorModalidad(error.message);
@@ -106,7 +116,173 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // CAMBIAR MODALIDAD DESDE SURVIVOR
+  // CARGA GENERAL
+  // =====================================================
+
+  const cargarDatos = async () => {
+    const contexto = await cargarModalidad();
+
+    if (!contexto) return;
+
+    // Se carga el contexto de temporada incluso cuando
+    // el usuario todavía no ha elegido una modalidad.
+    await cargarDatosSurvivor(
+      contexto.temporadaId,
+      contexto.user
+    );
+  };
+
+  // =====================================================
+  // CARGAR EXCLUSIVAMENTE DATOS DE LA TEMPORADA ACTIVA
+  // =====================================================
+
+  const cargarDatosSurvivor = async (
+    idTemporada = temporadaId,
+    usuario = null
+  ) => {
+    try {
+      if (!idTemporada) {
+        throw new Error("No se identificó la temporada activa.");
+      }
+
+      let user = usuario;
+
+      if (!user) {
+        const {
+          data: { user: usuarioActual },
+          error: errorUsuario,
+        } = await supabase.auth.getUser();
+
+        if (errorUsuario || !usuarioActual) {
+          throw new Error("No se pudo identificar al usuario.");
+        }
+
+        user = usuarioActual;
+      }
+
+      // 1. Obtener únicamente las jornadas de la temporada activa.
+      const { data: jornadas, error: errorJornadas } = await supabase
+        .from("jornadas")
+        .select("*")
+        .eq("temporada_id", idTemporada)
+        .order("id", { ascending: true });
+
+      if (errorJornadas) {
+        throw new Error("No se pudieron cargar las jornadas de la temporada.");
+      }
+
+      const jornadasActuales = jornadas || [];
+
+      setJornadasTemporada(jornadasActuales);
+
+      // 2. Identificar la jornada activa dentro de esa temporada.
+      const jornadasActivas = jornadasActuales.filter(
+        (j) => j.activa === true
+      );
+
+      if (jornadasActivas.length > 1) {
+        throw new Error(
+          "Hay más de una jornada activa en esta temporada. Contacta al administrador."
+        );
+      }
+
+      const jornada = jornadasActivas[0] || null;
+
+      setJornadaActiva(jornada);
+
+      if (jornada?.fecha_limite) {
+        const horaMexico = await obtenerHoraMexico();
+        setJornadaCerrada(
+          horaMexico >= new Date(jornada.fecha_limite)
+        );
+      } else {
+        setJornadaCerrada(false);
+      }
+
+      // 3. Obtener los IDs de las jornadas de esta temporada.
+      const idsJornadas = jornadasActuales.map((j) => j.id);
+
+      // 4. Cargar partidos exclusivamente de esas jornadas.
+      let partidosData = [];
+
+      if (idsJornadas.length > 0) {
+        const { data, error } = await supabase
+          .from("partidos")
+          .select("id, jornada_id, local, visitante, pospuesto, resultado")
+          .in("jornada_id", idsJornadas);
+
+        if (error) {
+          // Compatibilidad por si la columna pospuesto no está disponible.
+          const { data: fallbackData, error: fallbackError } =
+            await supabase
+              .from("partidos")
+              .select("id, jornada_id, local, visitante, resultado")
+              .in("jornada_id", idsJornadas);
+
+          if (fallbackError) {
+            throw new Error("No se pudieron cargar los partidos.");
+          }
+
+          partidosData = (fallbackData || []).map((p) => ({
+            ...p,
+            pospuesto: false,
+          }));
+        } else {
+          partidosData = data || [];
+        }
+      }
+
+      setTodosLosPartidos(partidosData);
+
+      // 5. Cargar selecciones exclusivamente de las jornadas actuales.
+      let seleccionesData = [];
+
+      if (idsJornadas.length > 0) {
+        const { data, error } = await supabase
+          .from("survivor")
+          .select("*")
+          .eq("usuario_id", user.id)
+          .in("jornada_id", idsJornadas)
+          .order("jornada_id", { ascending: true });
+
+        if (error) {
+          throw new Error("No se pudieron cargar tus selecciones.");
+        }
+
+        seleccionesData = data || [];
+      }
+
+      setSeleccionesTemporada(seleccionesData);
+
+      // 6. Actualizar interfaz con los datos filtrados.
+      if (jornada) {
+        await cargarEquiposDisponibles(jornada, partidosData);
+        await cargarSeleccionActual(
+          jornada,
+          partidosData,
+          seleccionesData
+        );
+      } else {
+        setEquiposDisponibles([]);
+        setEquipoSeleccionado("");
+        setMensajeAdvertencia("");
+      }
+
+      cargarUsoEquipos(seleccionesData);
+
+      await cargarHistorial(
+        partidosData,
+        jornadasActuales,
+        seleccionesData
+      );
+    } catch (error) {
+      console.error("Error al cargar Survivor:", error);
+      setErrorModalidad(error.message);
+    }
+  };
+
+  // =====================================================
+  // CAMBIAR MODALIDAD
   // =====================================================
 
   const cambiarModalidad = async (nuevaModalidad) => {
@@ -117,13 +293,12 @@ export default function Survivor() {
       return;
     }
 
-    if (nuevaModalidad === modalidad) {
-      alert("Ya tienes seleccionada esa modalidad.");
-      return;
-    }
+    if (nuevaModalidad === modalidad) return;
 
     if (!jornadaActiva?.fecha_limite) {
-      alert("No se encontró la fecha límite de la jornada activa.");
+      alert(
+        "No se encontró una jornada activa con fecha límite. Contacta al administrador."
+      );
       return;
     }
 
@@ -153,9 +328,6 @@ export default function Survivor() {
     } else if (modalidad === null) {
       mensaje =
         "¿Confirmas esta modalidad para la temporada activa?";
-    } else {
-      mensaje =
-        "¿Confirmas el cambio de modalidad? Tus selecciones anteriores se conservarán cuando corresponda.";
     }
 
     if (!window.confirm(mensaje)) return;
@@ -214,8 +386,7 @@ export default function Survivor() {
         return;
       }
 
-      // Si continúa en Survivor, permanece en esta página.
-      await cargarDatosSurvivor();
+      await cargarDatosSurvivor(temporadaId);
     } catch (error) {
       console.error("Error al cambiar modalidad:", error);
       alert(error.message || "Ocurrió un error al cambiar la modalidad.");
@@ -225,78 +396,17 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // CARGA GENERAL
+  // EQUIPOS DISPONIBLES
   // =====================================================
 
-  const cargarDatos = async () => {
-    const modalidadActual = await cargarModalidad();
-
-    if (
-      modalidadActual === "quiniela" ||
-      !modalidadActual
-    ) {
-      // Si no hay modalidad, se muestra el selector inicial.
+  const cargarEquiposDisponibles = async (
+    jornada,
+    partidos
+  ) => {
+    if (!jornada) {
+      setEquiposDisponibles([]);
       return;
     }
-
-    await cargarDatosSurvivor();
-  };
-
-  const cargarDatosSurvivor = async () => {
-    const { data: jornadaData, error: errorJornada } = await supabase
-      .from("jornadas")
-      .select("*")
-      .eq("activa", true)
-      .single();
-
-    if (errorJornada && errorJornada.code !== "PGRST116") {
-      console.error("Error al cargar jornada:", errorJornada);
-    }
-
-    if (jornadaData) {
-      setJornadaActiva(jornadaData);
-
-      if (jornadaData.fecha_limite) {
-        const limite = new Date(jornadaData.fecha_limite);
-        const horaMexico = await obtenerHoraMexico();
-        setJornadaCerrada(horaMexico >= limite);
-      }
-    } else {
-      setJornadaActiva(null);
-    }
-
-    let partidosData = [];
-
-    const { data, error } = await supabase
-      .from("partidos")
-      .select("id, jornada_id, local, visitante, pospuesto, resultado");
-
-    if (error) {
-      const { data: fallbackData } = await supabase
-        .from("partidos")
-        .select("id, jornada_id, local, visitante, resultado");
-
-      partidosData = fallbackData || [];
-    } else {
-      partidosData = data || [];
-    }
-
-    setTodosLosPartidos(partidosData);
-
-    if (jornadaData) {
-      await cargarEquiposDisponibles(jornadaData, partidosData);
-      await cargarSeleccionActual(jornadaData, partidosData);
-    }
-
-    await cargarHistorial(partidosData);
-    await cargarUsoEquipos(partidosData);
-  };
-
-  const cargarEquiposDisponibles = async (
-    jornada = jornadaActiva,
-    partidos = todosLosPartidos
-  ) => {
-    if (!jornada) return;
 
     const partidosJornada = partidos.filter(
       (p) => String(p.jornada_id) === String(jornada.id)
@@ -305,11 +415,16 @@ export default function Survivor() {
     const opciones = [];
 
     partidosJornada.forEach((p) => {
-      if (p.pospuesto !== true) {
-        if (p.local && p.visitante) {
-          opciones.push({ nombre: p.local, rival: p.visitante });
-          opciones.push({ nombre: p.visitante, rival: p.local });
-        }
+      if (p.pospuesto !== true && p.local && p.visitante) {
+        opciones.push({
+          nombre: p.local,
+          rival: p.visitante,
+        });
+
+        opciones.push({
+          nombre: p.visitante,
+          rival: p.local,
+        });
       }
     });
 
@@ -317,7 +432,8 @@ export default function Survivor() {
     const vistos = new Set();
 
     opciones.forEach((op) => {
-      const claveUnica = `${op.nombre.trim().toLowerCase()}_vs_${op.rival.trim().toLowerCase()}`;
+      const claveUnica =
+        `${op.nombre.trim().toLowerCase()}_vs_${op.rival.trim().toLowerCase()}`;
 
       if (!vistos.has(claveUnica)) {
         vistos.add(claveUnica);
@@ -326,34 +442,31 @@ export default function Survivor() {
     });
 
     unicos.sort((a, b) => a.nombre.localeCompare(b.nombre));
+
     setEquiposDisponibles(unicos);
   };
 
+  // =====================================================
+  // SELECCIÓN ACTUAL
+  // =====================================================
+
   const cargarSeleccionActual = async (
-    jornada = jornadaActiva,
-    partidos = todosLosPartidos
+    jornada,
+    partidos,
+    selecciones = seleccionesTemporada
   ) => {
     if (!jornada) return;
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const seleccion = selecciones.find(
+      (s) => String(s.jornada_id) === String(jornada.id)
+    );
 
-    if (!user) return;
-
-    const { data } = await supabase
-      .from("survivor")
-      .select("*")
-      .eq("usuario_id", user.id)
-      .eq("jornada_id", jornada.id)
-      .maybeSingle();
-
-    if (data) {
-      let nombreEquipo = data.equipo;
+    if (seleccion) {
+      let nombreEquipo = seleccion.equipo;
       let nombreRival = null;
 
-      if (data.equipo.includes(" (vs ")) {
-        const partes = data.equipo.split(" (vs ");
+      if (seleccion.equipo.includes(" (vs ")) {
+        const partes = seleccion.equipo.split(" (vs ");
         nombreEquipo = partes[0].trim();
         nombreRival = partes[1].replace(")", "").trim();
       }
@@ -379,11 +492,12 @@ export default function Survivor() {
 
       if (partidoDeMiSeleccion?.pospuesto === true) {
         setEquipoSeleccionado("");
+
         setMensajeAdvertencia(
-          `⚠️ Tu selección anterior (${data.equipo}) fue pospuesta. Por favor elige un nuevo equipo.`
+          `⚠️ Tu selección anterior (${seleccion.equipo}) fue pospuesta. Por favor elige un nuevo equipo.`
         );
       } else {
-        setEquipoSeleccionado(data.equipo);
+        setEquipoSeleccionado(seleccion.equipo);
         setMensajeAdvertencia("");
       }
     } else {
@@ -392,21 +506,14 @@ export default function Survivor() {
     }
   };
 
-  const cargarUsoEquipos = async (partidos = todosLosPartidos) => {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  // =====================================================
+  // USO DE EQUIPOS: SOLO TEMPORADA ACTIVA
+  // =====================================================
 
-    if (!user) return;
-
-    const { data } = await supabase
-      .from("survivor")
-      .select("equipo")
-      .eq("usuario_id", user.id);
-
+  const cargarUsoEquipos = (selecciones = seleccionesTemporada) => {
     const usoDetallado = {};
 
-    data?.forEach((sel) => {
+    selecciones.forEach((sel) => {
       if (!sel.equipo) return;
 
       let nombreEquipo = sel.equipo;
@@ -435,38 +542,30 @@ export default function Survivor() {
     }));
 
     resultado.sort((a, b) => b.usos - a.usos);
+
     setUsoEquipos(resultado);
   };
 
-  const cargarHistorial = async (partidos = todosLosPartidos) => {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  // =====================================================
+  // HISTORIAL: SOLO JORNADAS DE LA TEMPORADA ACTIVA
+  // =====================================================
 
-    if (!user) return;
-
-    const { data: selecciones } = await supabase
-      .from("survivor")
-      .select("*")
-      .eq("usuario_id", user.id)
-      .order("jornada_id", { ascending: true });
-
-    const { data: jornadas } = await supabase
-      .from("jornadas")
-      .select("*")
-      .order("id", { ascending: true });
-
+  const cargarHistorial = async (
+    partidos = todosLosPartidos,
+    jornadas = jornadasTemporada,
+    selecciones = seleccionesTemporada
+  ) => {
     const horaMexico = await obtenerHoraMexico();
 
     let total = 0;
     let vidas = 0;
 
-    const procesado = (jornadas || []).map((jornada) => {
+    const procesado = jornadas.map((jornada) => {
       const esPasadaYCerrada = jornada.fecha_limite
         ? horaMexico >= new Date(jornada.fecha_limite)
         : false;
 
-      const seleccion = selecciones?.find(
+      const seleccion = selecciones.find(
         (s) => String(s.jornada_id) === String(jornada.id)
       );
 
@@ -503,7 +602,7 @@ export default function Survivor() {
         nombreEquipoLimpio = seleccion.equipo.trim().toLowerCase();
       }
 
-      const partido = partidos?.find((p) => {
+      const partido = partidos.find((p) => {
         const matchJornada =
           String(p.jornada_id) === String(jornada.id);
 
@@ -543,6 +642,7 @@ export default function Survivor() {
           puntos = 0;
         } else if (partido.resultado) {
           const res = partido.resultado.toUpperCase();
+
           const esLocal =
             partido.local.trim().toLowerCase() === nombreEquipoLimpio;
 
@@ -580,7 +680,7 @@ export default function Survivor() {
 
       return {
         ...seleccion,
-        nombreJornada: jornada.nombre || `Jornada ${seleccion.jornada_id}`,
+        nombreJornada: jornada.nombre || `Jornada ${jornada.id}`,
         equipo: nombreEquipoConRival,
         puntos,
         resultado,
@@ -592,28 +692,54 @@ export default function Survivor() {
     setVidasPerdidas(vidas);
   };
 
+  // =====================================================
+  // GUARDAR SELECCIÓN
+  // =====================================================
+
   const guardarSeleccion = async () => {
-    if (!jornadaActiva) return;
+    if (!jornadaActiva || !temporadaId) {
+      alert("No se encontró una jornada activa.");
+      return;
+    }
+
+    if (
+      !["survivor", "ambas"].includes(modalidad)
+    ) {
+      alert("No tienes habilitada la modalidad Survivor.");
+      return;
+    }
+
+    if (
+      String(jornadaActiva.temporada_id) !== String(temporadaId)
+    ) {
+      alert("La jornada no pertenece a la temporada activa.");
+      return;
+    }
 
     const horaMexico = await obtenerHoraMexico();
     const fechaLimite = new Date(jornadaActiva.fecha_limite);
 
     if (horaMexico >= fechaLimite) {
-      alert("La jornada ya fue cerrada");
+      alert("La jornada ya fue cerrada.");
       setJornadaCerrada(true);
       return;
     }
 
     if (!equipoSeleccionado) {
-      alert("Selecciona un equipo");
+      alert("Selecciona un equipo.");
       return;
     }
 
     const {
       data: { user },
+      error: errorUsuario,
     } = await supabase.auth.getUser();
 
-    if (!user) return;
+    if (errorUsuario || !user) {
+      alert("Tu sesión expiró. Inicia sesión nuevamente.");
+      navigate("/login", { replace: true });
+      return;
+    }
 
     let nombreEquipo;
     let nombreRival;
@@ -642,34 +768,47 @@ export default function Survivor() {
       }
     }
 
+    if (!nombreRival) {
+      alert("No se pudo identificar el rival del equipo seleccionado.");
+      return;
+    }
+
     const valorAGuardar = `${nombreEquipo} (vs ${nombreRival})`;
 
-    const { data: seleccionesUsuario } = await supabase
-      .from("survivor")
-      .select("equipo")
-      .eq("usuario_id", user.id);
+    // Contar únicamente selecciones de la temporada activa.
+    // Se excluye la jornada actual porque se está reemplazando
+    // o actualizando su selección.
+    const seleccionesAnteriores = seleccionesTemporada.filter(
+      (s) => String(s.jornada_id) !== String(jornadaActiva.id)
+    );
 
-    const usosActuales =
-      seleccionesUsuario?.filter((s) => {
-        const nombre = s.equipo.includes(" (vs ")
-          ? s.equipo.split(" (vs ")[0].trim()
-          : s.equipo.trim();
+    const usosActuales = seleccionesAnteriores.filter((s) => {
+      const nombre = s.equipo.includes(" (vs ")
+        ? s.equipo.split(" (vs ")[0].trim()
+        : s.equipo.trim();
 
-        return nombre.toLowerCase() === nombreEquipo.toLowerCase();
-      }).length || 0;
+      return nombre.toLowerCase() === nombreEquipo.toLowerCase();
+    }).length;
 
     if (usosActuales >= 3) {
       alert(
-        `Ya no puedes seleccionar a ${nombreEquipo}. Máximo 3 usos permitidos.`
+        `Ya no puedes seleccionar a ${nombreEquipo}. Máximo 3 usos permitidos en esta temporada.`
       );
       return;
     }
 
-    await supabase
+    // Mantengo el mecanismo de eliminación e inserción que ya utilizaba
+    // tu archivo original.
+    const { error: errorEliminar } = await supabase
       .from("survivor")
       .delete()
       .eq("usuario_id", user.id)
       .eq("jornada_id", jornadaActiva.id);
+
+    if (errorEliminar) {
+      alert(errorEliminar.message);
+      return;
+    }
 
     const { error } = await supabase.from("survivor").insert({
       usuario_id: user.id,
@@ -684,14 +823,11 @@ export default function Survivor() {
     }
 
     alert(`Selección guardada: ${valorAGuardar}`);
+
     setMensajeAdvertencia("");
 
-    await cargarSeleccionActual(jornadaActiva, todosLosPartidos);
-    await cargarHistorial(todosLosPartidos);
-    await cargarUsoEquipos(todosLosPartidos);
+    await cargarDatosSurvivor(temporadaId, user);
   };
-
-  const vidasRestantes = Math.max(0, 3 - vidasPerdidas);
 
   // =====================================================
   // PANTALLA DE CARGA
@@ -704,6 +840,31 @@ export default function Survivor() {
           <p className="text-xl font-bold text-slate-700">
             Cargando tu participación...
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  // =====================================================
+  // ERROR DE CARGA
+  // =====================================================
+
+  if (errorModalidad && !modalidad) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white max-w-xl w-full rounded-2xl shadow-lg border border-red-200 p-6 text-center">
+          <h1 className="text-2xl font-extrabold text-slate-900 mb-3">
+            No se pudo cargar Survivor
+          </h1>
+
+          <p className="text-red-700 mb-5">{errorModalidad}</p>
+
+          <button
+            onClick={() => window.location.reload()}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-6 py-3 rounded-xl"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     );
@@ -725,15 +886,17 @@ export default function Survivor() {
             Antes de comenzar, elige cómo deseas participar esta temporada.
           </p>
 
-          {errorModalidad && (
-            <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 mb-5">
-              {errorModalidad}
+          {!jornadaActiva && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 mb-5">
+              No hay una jornada activa en esta temporada. No es posible
+              registrar tu modalidad hasta que el administrador active una
+              jornada.
             </div>
           )}
 
           <div className="space-y-3">
             <button
-              disabled={guardandoModalidad || !!errorModalidad}
+              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
               onClick={() => cambiarModalidad("ambas")}
               className="w-full text-left border-2 border-indigo-200 hover:border-indigo-500 hover:bg-indigo-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -746,7 +909,7 @@ export default function Survivor() {
             </button>
 
             <button
-              disabled={guardandoModalidad || !!errorModalidad}
+              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
               onClick={() => cambiarModalidad("quiniela")}
               className="w-full text-left border-2 border-emerald-200 hover:border-emerald-500 hover:bg-emerald-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -759,7 +922,7 @@ export default function Survivor() {
             </button>
 
             <button
-              disabled={guardandoModalidad || !!errorModalidad}
+              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
               onClick={() => cambiarModalidad("survivor")}
               className="w-full text-left border-2 border-amber-200 hover:border-amber-500 hover:bg-amber-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -825,7 +988,7 @@ export default function Survivor() {
           </div>
         </div>
 
-        {/* NUEVO: MODALIDAD ACTUAL Y CAMBIO */}
+        {/* Modalidad actual */}
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-indigo-100">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -853,7 +1016,7 @@ export default function Survivor() {
 
               <select
                 value={modalidad}
-                disabled={guardandoModalidad || jornadaCerrada}
+                disabled={guardandoModalidad || jornadaCerrada || !jornadaActiva}
                 onChange={(e) => cambiarModalidad(e.target.value)}
                 className="border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 font-medium disabled:bg-slate-100 disabled:cursor-not-allowed"
               >
@@ -971,7 +1134,7 @@ export default function Survivor() {
             </div>
           ) : (
             <p className="text-slate-500 text-sm italic">
-              Aún no has seleccionado ningún equipo.
+              Aún no has seleccionado ningún equipo en esta temporada.
             </p>
           )}
         </div>
@@ -1147,6 +1310,12 @@ export default function Survivor() {
           </div>
         )}
 
+        {!jornadaActiva && (
+          <div className="bg-white p-6 rounded-2xl border border-amber-200 text-center text-amber-800">
+            No hay una jornada activa en la temporada actual.
+          </div>
+        )}
+
         {/* History Timeline */}
         <div className="bg-white p-5 md:p-6 rounded-2xl shadow-sm border border-slate-100">
           <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center gap-2">
@@ -1235,7 +1404,7 @@ export default function Survivor() {
             </div>
           ) : (
             <div className="text-center py-8 text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-              No hay historial disponible aún. ¡Haz tu primera selección!
+              No hay historial disponible en esta temporada aún. ¡Haz tu primera selección!
             </div>
           )}
         </div>
@@ -1313,7 +1482,7 @@ export default function Survivor() {
                       <strong className="text-slate-800">
                         máximo 3 veces
                       </strong>{" "}
-                      al mismo equipo durante todo el torneo.
+                      al mismo equipo durante toda la temporada.
                     </li>
 
                     <li>
