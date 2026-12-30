@@ -2,6 +2,9 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 
+const FUNCTION_URL =
+  "https://cfybuywzclttwbhafjlq.supabase.co/functions/v1/clever-action";
+
 export default function Participantes() {
   const [participantes, setParticipantes] = useState([]);
   const [busqueda, setBusqueda] = useState("");
@@ -36,9 +39,7 @@ export default function Participantes() {
     setParticipantes(
       (data || []).map((p) => ({
         ...p,
-        solo_survivor: p.solo_survivor === true,
         activo: p.activo !== false,
-        modificado: false,
       }))
     );
 
@@ -54,77 +55,48 @@ export default function Participantes() {
     );
   };
 
-  const toggleSoloSurvivor = (userId) => {
-    setParticipantes((prev) =>
-      prev.map((p) =>
-        p.id === userId
-          ? {
-              ...p,
-              solo_survivor: !p.solo_survivor,
-              modificado: true,
-            }
-          : p
-      )
-    );
+  // Operación administrativa centralizada en clever-action.
+  const ejecutarAccion = async (userId, action) => {
+    const {
+      data: { session },
+      error: sessionError,
+    } = await supabase.auth.getSession();
+
+    if (sessionError || !session?.access_token) {
+      throw new Error("No se encontró una sesión válida.");
+    }
+
+    const response = await fetch(FUNCTION_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({
+        userId,
+        action,
+      }),
+    });
+
+    const resultado = await response.json();
+
+    if (!response.ok || !resultado.success) {
+      throw new Error(
+        resultado.error || "No fue posible completar la operación."
+      );
+    }
+
+    return resultado;
   };
 
-  const guardarModosDeJuego = async () => {
-    const usuariosAModificar = participantes.filter(
-      (p) => p.modificado && p.activo
-    );
-
-    if (usuariosAModificar.length === 0) {
-      alert("No hay cambios pendientes en participantes activos.");
-      return;
-    }
-
-    if (
-      !window.confirm(
-        `¿Guardar cambios para ${usuariosAModificar.length} usuario(s)?`
-      )
-    ) return;
-
-    setCargando(true);
-
-    let exitos = 0;
-    let fallos = 0;
-    let ultimoError = "";
-
-    for (const usuario of usuariosAModificar) {
-      const { data, error } = await supabase
-        .from("profiles")
-        .update({ solo_survivor: usuario.solo_survivor })
-        .eq("id", usuario.id)
-        .select("id");
-
-      if (error || !data || data.length === 0) {
-        fallos++;
-        ultimoError = error?.message || "Permisos insuficientes";
-      } else {
-        exitos++;
-      }
-    }
-
-    setCargando(false);
-
-    if (fallos === 0) {
-      alert(`${exitos} cambio(s) guardado(s).`);
-      await cargarParticipantes();
-    } else {
-      alert(`${exitos} éxitos, ${fallos} fallos.\n${ultimoError}`);
-      await cargarParticipantes();
-    }
-  };
-
-  // Desactivación lógica mediante Edge Function protegida.
-  const desactivarUsuarios = async () => {
+  const suspenderSeleccionados = async () => {
     if (seleccionados.length === 0) {
       alert("Selecciona al menos un participante.");
       return;
     }
 
     const confirmacion = window.confirm(
-      `¿Desactivar ${seleccionados.length} participante(s)?\n\n` +
+      `¿Suspender ${seleccionados.length} participante(s)?\n\n` +
       "Se conservarán sus perfiles, quinielas, Survivor, puntajes e historial."
     );
 
@@ -132,43 +104,21 @@ export default function Participantes() {
 
     setCargando(true);
 
+    let exitos = 0;
+    const fallos = [];
+
     try {
-      const {
-        data: { session },
-        error: sessionError,
-      } = await supabase.auth.getSession();
-
-      if (sessionError || !session?.access_token) {
-        throw new Error("No se encontró una sesión válida.");
-      }
-
-      let exitos = 0;
-      const fallos = [];
-
       for (const userId of seleccionados) {
-        const response = await fetch(
-          "https://cfybuywzclttwbhafjlq.supabase.co/functions/v1/clever-action",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${session.access_token}`,
-            },
-            body: JSON.stringify({ userId }),
-          }
-        );
-
-        const resultado = await response.json();
-
-        if (!response.ok || !resultado.success) {
-          fallos.push(resultado.error || "Error desconocido");
-        } else {
+        try {
+          await ejecutarAccion(userId, "deactivate");
           exitos++;
+        } catch (error) {
+          fallos.push(error.message);
         }
       }
 
       alert(
-        `Participantes desactivados: ${exitos}\n` +
+        `Participantes suspendidos: ${exitos}\n` +
         `Operaciones fallidas: ${fallos.length}` +
         (fallos.length ? `\n\nErrores:\n${fallos.join("\n")}` : "")
       );
@@ -177,40 +127,35 @@ export default function Participantes() {
 
     } catch (error) {
       console.error(error);
-      alert(error.message || "No fue posible desactivar los participantes.");
+      alert(error.message);
     } finally {
       setCargando(false);
     }
   };
 
-  // Reactivación: requiere permisos administrativos en Supabase.
   const reactivarUsuario = async (userId, nombre) => {
-    if (
-      !window.confirm(
-        `¿Reactivar la cuenta de ${nombre}?`
-      )
-    ) return;
+    const confirmacion = window.confirm(
+      `¿Reactivar la cuenta de ${nombre}?\n\n` +
+      "El participante podrá volver a acceder a la aplicación."
+    );
+
+    if (!confirmacion) return;
 
     setCargando(true);
 
-    const { data, error } = await supabase
-      .from("profiles")
-      .update({ activo: true })
-      .eq("id", userId)
-      .select("id");
+    try {
+      await ejecutarAccion(userId, "reactivate");
 
-    setCargando(false);
+      alert("Cuenta reactivada correctamente.");
 
-    if (error || !data || data.length === 0) {
-      alert(
-        error?.message ||
-        "No se pudo reactivar. Verifica los permisos administrativos."
-      );
-      return;
+      await cargarParticipantes();
+
+    } catch (error) {
+      console.error(error);
+      alert(error.message || "No fue posible reactivar al participante.");
+    } finally {
+      setCargando(false);
     }
-
-    alert("Cuenta reactivada correctamente.");
-    await cargarParticipantes();
   };
 
   const participantesFiltrados = participantes.filter((p) => {
@@ -222,10 +167,6 @@ export default function Participantes() {
       (p.email || "").toLowerCase().includes(texto)
     );
   });
-
-  const hayCambiosPendientes = participantes.some(
-    (p) => p.modificado
-  );
 
   const activos = participantes.filter((p) => p.activo).length;
   const inactivos = participantes.filter((p) => !p.activo).length;
@@ -248,7 +189,7 @@ export default function Participantes() {
         </div>
 
         <div className="bg-red-50 border rounded-xl p-4">
-          <p className="text-sm text-gray-600">Desactivados</p>
+          <p className="text-sm text-gray-600">Suspendidos</p>
           <p className="text-2xl font-bold text-red-700">{inactivos}</p>
         </div>
       </div>
@@ -264,37 +205,23 @@ export default function Participantes() {
       <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
         <div>
           Mostrando: <strong>{participantesFiltrados.length}</strong>
-
-          {hayCambiosPendientes && (
-            <span className="ml-3 text-sm text-blue-600 font-semibold">
-              Hay cambios sin guardar
-            </span>
-          )}
         </div>
 
         <div className="flex gap-2 flex-wrap">
           <button
             onClick={cargarParticipantes}
             disabled={cargando}
-            className="px-4 py-2 rounded bg-gray-500 text-white"
+            className="px-4 py-2 rounded bg-gray-500 text-white disabled:bg-gray-300"
           >
             🔄 Recargar
           </button>
 
           <button
-            onClick={guardarModosDeJuego}
-            disabled={cargando || !hayCambiosPendientes}
-            className="px-4 py-2 rounded bg-blue-600 text-white disabled:bg-gray-400"
-          >
-            💾 Guardar modos
-          </button>
-
-          <button
-            onClick={desactivarUsuarios}
+            onClick={suspenderSeleccionados}
             disabled={cargando || seleccionados.length === 0}
             className="px-4 py-2 rounded bg-red-600 text-white disabled:bg-gray-400"
           >
-            {cargando ? "Procesando..." : "⛔ Desactivar seleccionados"}
+            {cargando ? "Procesando..." : "⛔ Suspender seleccionados"}
           </button>
         </div>
       </div>
@@ -322,8 +249,7 @@ export default function Participantes() {
               <tr
                 key={p.id}
                 className={`border-t hover:bg-gray-50 ${
-                  !p.activo ? "bg-red-50" :
-                  p.modificado ? "bg-blue-50" : ""
+                  !p.activo ? "bg-red-50" : ""
                 }`}
               >
                 <td className="p-3 text-center">
@@ -344,21 +270,16 @@ export default function Participantes() {
                     </span>
                   ) : (
                     <span className="text-red-700 font-semibold">
-                      ● Desactivado
+                      ● Suspendido
                     </span>
                   )}
                 </td>
 
                 <td className="p-3 text-center">
-                  <label className="inline-flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={p.solo_survivor}
-                      disabled={!p.activo || cargando}
-                      onChange={() => toggleSoloSurvivor(p.id)}
-                    />
-                    {p.solo_survivor ? "Sí 🦖" : "No"}
-                  </label>
+                  {p.solo_survivor ? "Sí 🦖" : "No"}
+                  <div className="text-xs text-gray-500">
+                    Solo lectura
+                  </div>
                 </td>
 
                 <td className="p-3">{p.nombre_usuario || "-"}</td>
@@ -369,7 +290,13 @@ export default function Participantes() {
                 <td className="p-3">{p.clabe || "-"}</td>
 
                 <td className="p-3 text-center">
-                  <span className={p.rol === "admin" ? "text-red-600 font-bold" : "text-blue-600"}>
+                  <span
+                    className={
+                      p.rol === "admin"
+                        ? "text-red-600 font-bold"
+                        : "text-blue-600"
+                    }
+                  >
                     {p.rol}
                   </span>
                 </td>
@@ -380,11 +307,11 @@ export default function Participantes() {
                       onClick={() =>
                         reactivarUsuario(
                           p.id,
-                          p.nombre_usuario || p.email
+                          p.nombre_usuario || p.email || "participante"
                         )
                       }
                       disabled={cargando}
-                      className="px-3 py-1 rounded bg-green-600 text-white text-sm"
+                      className="px-3 py-1 rounded bg-green-600 text-white text-sm disabled:bg-gray-400"
                     >
                       Reactivar
                     </button>
@@ -395,7 +322,10 @@ export default function Participantes() {
 
             {participantesFiltrados.length === 0 && (
               <tr>
-                <td colSpan="11" className="p-6 text-center text-gray-500">
+                <td
+                  colSpan="11"
+                  className="p-6 text-center text-gray-500"
+                >
                   No se encontraron participantes.
                 </td>
               </tr>
@@ -403,6 +333,11 @@ export default function Participantes() {
           </tbody>
         </table>
       </div>
+
+      <p className="mt-4 text-sm text-gray-500">
+        La suspensión conserva el perfil y todo el historial del participante.
+        La eliminación definitiva no está habilitada.
+      </p>
     </div>
   );
 }
