@@ -30,6 +30,8 @@ export default function AdminDashboard() {
 
   const [rankingQuinielas, setRankingQuinielas] = useState([]);
   const [jornadasSecuenciales, setJornadasSecuenciales] = useState([]);
+  // Jornadas elegidas para el reporte especial
+  const [jornadasReporteSeleccionadas, setJornadasReporteSeleccionadas] = useState([]);
 
   const [cargando, setCargando] = useState(true);
 
@@ -726,6 +728,94 @@ export default function AdminDashboard() {
   };
 
   //---------------------------------------
+  // REPORTE POR JORNADAS SELECCIONADAS
+  //---------------------------------------
+
+  const cambiarJornadaReporte = (id) => {
+    const idTexto = String(id);
+
+    setJornadasReporteSeleccionadas((prev) =>
+      prev.includes(idTexto)
+        ? prev.filter((jornadaId) => jornadaId !== idTexto)
+        : [...prev, idTexto]
+    );
+  };
+
+  const seleccionarTodasJornadasReporte = () => {
+    setJornadasReporteSeleccionadas(jornadas.map((jornada) => String(jornada.id)));
+  };
+
+  const limpiarJornadasReporte = () => {
+    setJornadasReporteSeleccionadas([]);
+  };
+
+  const jornadasDelReporte = jornadasSecuenciales
+    .filter((jornada) =>
+      jornadasReporteSeleccionadas.includes(String(jornada.idSupabase))
+    )
+    .map((jornada) => {
+      const jornadaOriginal = jornadas.find(
+        (item) => String(item.id) === String(jornada.idSupabase)
+      );
+
+      return {
+        ...jornada,
+        nombre: jornadaOriginal?.nombre || jornada.nombre
+      };
+    });
+
+  const rankingReporte = rankingQuinielas
+    .map((usuario) => {
+      const detalleJornadas = {};
+      let totalSeleccionado = 0;
+
+      jornadasDelReporte.forEach((jornada) => {
+        const aciertos = usuario.aciertosPorJornada[jornada.numero] || 0;
+        detalleJornadas[jornada.idSupabase] = aciertos;
+        totalSeleccionado += aciertos;
+      });
+
+      return {
+        ...usuario,
+        detalleJornadas,
+        totalSeleccionado
+      };
+    })
+    .sort((a, b) => {
+      if (b.totalSeleccionado !== a.totalSeleccionado) {
+        return b.totalSeleccionado - a.totalSeleccionado;
+      }
+      return a.nombre.localeCompare(b.nombre);
+    });
+
+  const ganadoresPorJornada = jornadasDelReporte.map((jornada) => {
+    const mayorAcierto = Math.max(
+      0,
+      ...rankingReporte.map(
+        (usuario) => usuario.detalleJornadas[jornada.idSupabase] || 0
+      )
+    );
+
+    return {
+      ...jornada,
+      mayorAcierto,
+      ganadores: rankingReporte.filter(
+        (usuario) =>
+          mayorAcierto > 0 &&
+          (usuario.detalleJornadas[jornada.idSupabase] || 0) === mayorAcierto
+      )
+    };
+  });
+
+  const mayorTotalReporte = rankingReporte.length > 0
+    ? rankingReporte[0].totalSeleccionado
+    : 0;
+
+  const ganadoresGeneralesReporte = rankingReporte.filter(
+    (usuario) => mayorTotalReporte > 0 && usuario.totalSeleccionado === mayorTotalReporte
+  );
+
+  //---------------------------------------
   // INTERFAZ
   //---------------------------------------
   if (cargando) {
@@ -808,6 +898,199 @@ export default function AdminDashboard() {
             </BarChart>
           </ResponsiveContainer>
         </div>
+      </div>
+
+      {/* =============================================
+          REPORTE DE RESULTADOS POR JORNADAS ELEGIDAS
+      ============================================== */}
+      <div className="bg-white rounded-lg shadow p-6 mb-8 border border-gray-200">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+          <div>
+            <h2 className="text-2xl font-bold text-gray-800">
+              🏆 Reporte de Jornadas Seleccionadas
+            </h2>
+            <p className="text-sm text-gray-500 mt-1">
+              Consulta los aciertos por jornada y el total acumulado de las jornadas que elijas.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={seleccionarTodasJornadasReporte}
+              className="bg-blue-600 text-white px-3 py-2 rounded text-sm hover:bg-blue-700"
+            >
+              Seleccionar todas
+            </button>
+            <button
+              type="button"
+              onClick={limpiarJornadasReporte}
+              className="bg-gray-200 text-gray-700 px-3 py-2 rounded text-sm hover:bg-gray-300"
+            >
+              Limpiar selección
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-gray-50 border rounded-lg p-4 mb-6">
+          <h3 className="font-bold text-gray-700 mb-3">
+            Selecciona las jornadas que deseas incluir:
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {jornadas.map((jornada) => (
+              <label
+                key={jornada.id}
+                className="flex items-center gap-3 p-3 bg-white border rounded-lg cursor-pointer hover:border-blue-500"
+              >
+                <input
+                  type="checkbox"
+                  checked={jornadasReporteSeleccionadas.includes(String(jornada.id))}
+                  onChange={() => cambiarJornadaReporte(jornada.id)}
+                  className="w-5 h-5 accent-green-600"
+                />
+                <span className="text-sm font-medium text-gray-700">
+                  {jornada.nombre}
+                </span>
+              </label>
+            ))}
+          </div>
+
+          <p className="text-sm text-gray-500 mt-3">
+            Jornadas seleccionadas: {jornadasDelReporte.length}
+          </p>
+        </div>
+
+        {jornadasDelReporte.length === 0 ? (
+          <div className="text-center py-10 bg-gray-50 rounded-lg border border-dashed">
+            <p className="text-gray-500 font-medium">
+              Selecciona una o varias jornadas para generar el reporte.
+            </p>
+          </div>
+        ) : (
+          <>
+            <h3 className="text-lg font-bold mb-4 text-gray-800">
+              🥇 Ganadores por jornada
+            </h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+              {ganadoresPorJornada.map((jornada) => (
+                <div
+                  key={jornada.idSupabase}
+                  className="border rounded-lg p-4 bg-gray-50"
+                >
+                  <h4 className="font-bold text-gray-800 mb-2">
+                    {jornada.nombre}
+                  </h4>
+                  <p className="text-2xl font-bold text-green-600 mb-2">
+                    {jornada.mayorAcierto} aciertos
+                  </p>
+
+                  {jornada.ganadores.length > 0 ? (
+                    <div className="text-sm text-gray-700">
+                      {jornada.ganadores.map((usuario) => (
+                        <p key={usuario.usuario_id} className="font-semibold">
+                          🏆 {usuario.nombre}
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500">
+                      Sin aciertos registrados.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-green-50 border border-green-200 rounded-lg p-5 mb-6">
+              <h3 className="font-bold text-green-800 text-lg mb-2">
+                🏆 GANADOR(ES) DEL TOTAL SELECCIONADO
+              </h3>
+
+              {ganadoresGeneralesReporte.length > 0 ? (
+                <>
+                  {ganadoresGeneralesReporte.map((usuario) => (
+                    <p
+                      key={usuario.usuario_id}
+                      className="text-xl font-bold text-green-700"
+                    >
+                      🏆 {usuario.nombre}
+                    </p>
+                  ))}
+                  <p className="text-green-800 mt-1">
+                    Total acumulado: <strong>{mayorTotalReporte} aciertos</strong>
+                  </p>
+                </>
+              ) : (
+                <p className="text-gray-600">
+                  Todavía no hay aciertos registrados en las jornadas seleccionadas.
+                </p>
+              )}
+            </div>
+
+            <h3 className="text-lg font-bold mb-4 text-gray-800">
+              📊 Ranking acumulado por jornadas seleccionadas
+            </h3>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-800 text-white">
+                    <th className="p-3 border">Pos.</th>
+                    <th className="p-3 border text-left">Participante</th>
+                    {jornadasDelReporte.map((jornada) => (
+                      <th key={jornada.idSupabase} className="p-3 border">
+                        {jornada.nombre}
+                      </th>
+                    ))}
+                    <th className="p-3 border bg-green-700">TOTAL</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {rankingReporte.map((usuario, index) => (
+                    <tr
+                      key={usuario.usuario_id}
+                      className={
+                        index === 0
+                          ? "bg-green-100 font-bold"
+                          : index === 1
+                          ? "bg-yellow-50"
+                          : index === 2
+                          ? "bg-orange-50"
+                          : "bg-white"
+                      }
+                    >
+                      <td className="p-3 border text-center font-bold">
+                        {index + 1}
+                      </td>
+                      <td className="p-3 border font-semibold whitespace-nowrap">
+                        {usuario.nombre}
+                      </td>
+                      {jornadasDelReporte.map((jornada) => (
+                        <td
+                          key={jornada.idSupabase}
+                          className="p-3 border text-center"
+                        >
+                          {usuario.detalleJornadas[jornada.idSupabase] || 0}
+                        </td>
+                      ))}
+                      <td className="p-3 border text-center font-bold text-green-700 bg-green-50">
+                        {usuario.totalSeleccionado}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="text-xs text-gray-500 mt-3">
+              El ranking suma únicamente las jornadas seleccionadas. Si hay empate,
+              los participantes comparten el lugar de ganador y se muestran ordenados alfabéticamente.
+            </p>
+          </>
+        )}
       </div>
 
       {jornadaActiva && (
