@@ -32,6 +32,8 @@ export default function AdminDashboard() {
   const [jornadasSecuenciales, setJornadasSecuenciales] = useState([]);
   // Jornadas elegidas para el reporte especial
   const [jornadasReporteSeleccionadas, setJornadasReporteSeleccionadas] = useState([]);
+  const [modalReportePersonalizado, setModalReportePersonalizado] = useState(false);
+  const [exportandoReporte, setExportandoReporte] = useState(false);
 
   const [cargando, setCargando] = useState(true);
 
@@ -815,6 +817,66 @@ export default function AdminDashboard() {
     (usuario) => mayorTotalReporte > 0 && usuario.totalSeleccionado === mayorTotalReporte
   );
 
+  const exportarReportePersonalizadoJPG = async () => {
+    if (jornadasDelReporte.length === 0) {
+      alert("Selecciona al menos una jornada.");
+      return;
+    }
+
+    setExportandoReporte(true);
+    let contenedor = null;
+    const escaparHTML = (valor) => String(valor ?? "").replace(/[&<>"']/g, (caracter) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[caracter]));
+
+    try {
+      contenedor = document.createElement("div");
+      contenedor.style.cssText = "position:fixed;left:-10000px;top:0;width:1200px;padding:36px;background:#fff;color:#111827;font-family:Arial,sans-serif;z-index:-1;";
+
+      const encabezados = jornadasDelReporte.map(j => `<th style="border:1px solid #d1d5db;padding:10px;background:#1f2937;color:white;">${escaparHTML(j.nombre)}</th>`).join("");
+      const filas = rankingReporte.map((usuario, index) => `
+        <tr style="background:${index === 0 ? "#dcfce7" : "#fff"};">
+          <td style="border:1px solid #d1d5db;padding:9px;text-align:center;">${index + 1}</td>
+          <td style="border:1px solid #d1d5db;padding:9px;font-weight:600;">${escaparHTML(usuario.nombre)}</td>
+          ${jornadasDelReporte.map(j => `<td style="border:1px solid #d1d5db;padding:9px;text-align:center;">${usuario.detalleJornadas[j.idSupabase] || 0}</td>`).join("")}
+          <td style="border:1px solid #d1d5db;padding:9px;text-align:center;font-weight:bold;background:#f0fdf4;">${usuario.totalSeleccionado}</td>
+        </tr>`).join("");
+
+      const ganadoresJornadaHTML = ganadoresPorJornada.map(j => `
+        <div style="border:1px solid #d1d5db;border-radius:8px;padding:12px;margin:8px;min-width:190px;">
+          <strong>${escaparHTML(j.nombre)}</strong><div style="font-size:22px;font-weight:bold;color:#15803d;margin:8px 0;">${j.mayorAcierto} aciertos</div>
+          <div>${j.ganadores.length ? j.ganadores.map(u => escaparHTML(u.nombre)).join(", ") : "Sin aciertos registrados"}</div>
+        </div>`).join("");
+
+      contenedor.innerHTML = `
+        <h1 style="font-size:30px;text-align:center;margin:0 0 8px;">Reporte personalizado de quinielas</h1>
+        <p style="text-align:center;color:#4b5563;margin:0 0 24px;">Jornadas: ${jornadasDelReporte.map(j => escaparHTML(j.nombre)).join(" · ")}</p>
+        <h2 style="font-size:20px;margin:20px 0 8px;">Ganadores por jornada</h2>
+        <div style="display:flex;flex-wrap:wrap;">${ganadoresJornadaHTML}</div>
+        <h2 style="font-size:20px;margin:24px 0 8px;">Ranking acumulado</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+          <thead><tr><th style="border:1px solid #d1d5db;padding:10px;background:#1f2937;color:white;">Pos.</th><th style="border:1px solid #d1d5db;padding:10px;background:#1f2937;color:white;text-align:left;">Participante</th>${encabezados}<th style="border:1px solid #d1d5db;padding:10px;background:#15803d;color:white;">TOTAL</th></tr></thead>
+          <tbody>${filas}</tbody>
+        </table>
+        <p style="margin-top:18px;font-size:16px;"><strong>Ganador(es) general(es):</strong> ${ganadoresGeneralesReporte.length ? ganadoresGeneralesReporte.map(u => escaparHTML(u.nombre)).join(", ") : "Sin aciertos registrados"} ${mayorTotalReporte > 0 ? `(${mayorTotalReporte} aciertos)` : ""}</p>`;
+
+      document.body.appendChild(contenedor);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const canvas = await html2canvas(contenedor, { scale: 2, backgroundColor: "#ffffff", logging: false });
+      const enlace = document.createElement("a");
+      enlace.download = "Reporte_Personalizado_Quinielas.jpg";
+      enlace.href = canvas.toDataURL("image/jpeg", 0.95);
+      enlace.click();
+      setModalReportePersonalizado(false);
+    } catch (error) {
+      console.error("Error al exportar reporte personalizado:", error);
+      alert("No se pudo generar el JPG: " + error.message);
+    } finally {
+      if (contenedor?.parentNode) contenedor.parentNode.removeChild(contenedor);
+      setExportandoReporte(false);
+    }
+  };
+
   //---------------------------------------
   // INTERFAZ
   //---------------------------------------
@@ -900,198 +962,46 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* =============================================
-          REPORTE DE RESULTADOS POR JORNADAS ELEGIDAS
-      ============================================== */}
-      <div className="bg-white rounded-lg shadow p-6 mb-8 border border-gray-200">
-        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
-          <div>
-            <h2 className="text-2xl font-bold text-gray-800">
-              🏆 Reporte de Jornadas Seleccionadas
-            </h2>
-            <p className="text-sm text-gray-500 mt-1">
-              Consulta los aciertos por jornada y el total acumulado de las jornadas que elijas.
-            </p>
-          </div>
+      <div className="mb-8">
+        <button
+          type="button"
+          onClick={() => setModalReportePersonalizado(true)}
+          className="bg-indigo-600 text-white px-5 py-3 rounded-lg font-semibold hover:bg-indigo-700 transition"
+        >
+          📊 Personalizado
+        </button>
+      </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={seleccionarTodasJornadasReporte}
-              className="bg-blue-600 text-white px-3 py-2 rounded text-sm hover:bg-blue-700"
-            >
-              Seleccionar todas
-            </button>
-            <button
-              type="button"
-              onClick={limpiarJornadasReporte}
-              className="bg-gray-200 text-gray-700 px-3 py-2 rounded text-sm hover:bg-gray-300"
-            >
-              Limpiar selección
-            </button>
-          </div>
-        </div>
-
-        <div className="bg-gray-50 border rounded-lg p-4 mb-6">
-          <h3 className="font-bold text-gray-700 mb-3">
-            Selecciona las jornadas que deseas incluir:
-          </h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {jornadas.map((jornada) => (
-              <label
-                key={jornada.id}
-                className="flex items-center gap-3 p-3 bg-white border rounded-lg cursor-pointer hover:border-blue-500"
-              >
-                <input
-                  type="checkbox"
-                  checked={jornadasReporteSeleccionadas.includes(String(jornada.id))}
-                  onChange={() => cambiarJornadaReporte(jornada.id)}
-                  className="w-5 h-5 accent-green-600"
-                />
-                <span className="text-sm font-medium text-gray-700">
-                  {jornada.nombre}
-                </span>
-              </label>
-            ))}
-          </div>
-
-          <p className="text-sm text-gray-500 mt-3">
-            Jornadas seleccionadas: {jornadasDelReporte.length}
-          </p>
-        </div>
-
-        {jornadasDelReporte.length === 0 ? (
-          <div className="text-center py-10 bg-gray-50 rounded-lg border border-dashed">
-            <p className="text-gray-500 font-medium">
-              Selecciona una o varias jornadas para generar el reporte.
-            </p>
-          </div>
-        ) : (
-          <>
-            <h3 className="text-lg font-bold mb-4 text-gray-800">
-              🥇 Ganadores por jornada
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-              {ganadoresPorJornada.map((jornada) => (
-                <div
-                  key={jornada.idSupabase}
-                  className="border rounded-lg p-4 bg-gray-50"
-                >
-                  <h4 className="font-bold text-gray-800 mb-2">
-                    {jornada.nombre}
-                  </h4>
-                  <p className="text-2xl font-bold text-green-600 mb-2">
-                    {jornada.mayorAcierto} aciertos
-                  </p>
-
-                  {jornada.ganadores.length > 0 ? (
-                    <div className="text-sm text-gray-700">
-                      {jornada.ganadores.map((usuario) => (
-                        <p key={usuario.usuario_id} className="font-semibold">
-                          🏆 {usuario.nombre}
-                        </p>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-sm text-gray-500">
-                      Sin aciertos registrados.
-                    </p>
-                  )}
-                </div>
+      {modalReportePersonalizado && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[85vh] overflow-y-auto p-6">
+            <div className="flex justify-between items-center mb-5">
+              <h2 className="text-xl font-bold text-gray-800">Reporte personalizado</h2>
+              <button type="button" onClick={() => setModalReportePersonalizado(false)} className="text-gray-500 hover:text-gray-800 text-2xl">×</button>
+            </div>
+            <p className="text-sm text-gray-600 mb-4">Selecciona las jornadas que quieres incluir en el reporte.</p>
+            <div className="flex flex-wrap gap-2 mb-4">
+              <button type="button" onClick={seleccionarTodasJornadasReporte} className="bg-gray-200 px-3 py-2 rounded text-sm hover:bg-gray-300">Todas</button>
+              <button type="button" onClick={limpiarJornadasReporte} className="bg-gray-200 px-3 py-2 rounded text-sm hover:bg-gray-300">Ninguna</button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-5">
+              {jornadas.map((jornada) => (
+                <label key={jornada.id} className="flex items-center gap-3 border rounded-lg p-3 cursor-pointer hover:bg-gray-50">
+                  <input type="checkbox" checked={jornadasReporteSeleccionadas.includes(String(jornada.id))} onChange={() => cambiarJornadaReporte(jornada.id)} className="w-5 h-5 accent-indigo-600" />
+                  <span className="text-sm font-medium text-gray-700">{jornada.nombre}</span>
+                </label>
               ))}
             </div>
-
-            <div className="bg-green-50 border border-green-200 rounded-lg p-5 mb-6">
-              <h3 className="font-bold text-green-800 text-lg mb-2">
-                🏆 GANADOR(ES) DEL TOTAL SELECCIONADO
-              </h3>
-
-              {ganadoresGeneralesReporte.length > 0 ? (
-                <>
-                  {ganadoresGeneralesReporte.map((usuario) => (
-                    <p
-                      key={usuario.usuario_id}
-                      className="text-xl font-bold text-green-700"
-                    >
-                      🏆 {usuario.nombre}
-                    </p>
-                  ))}
-                  <p className="text-green-800 mt-1">
-                    Total acumulado: <strong>{mayorTotalReporte} aciertos</strong>
-                  </p>
-                </>
-              ) : (
-                <p className="text-gray-600">
-                  Todavía no hay aciertos registrados en las jornadas seleccionadas.
-                </p>
-              )}
+            <p className="text-sm text-gray-500 mb-4">{jornadasDelReporte.length} jornada(s) seleccionada(s).</p>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setModalReportePersonalizado(false)} className="px-4 py-2 rounded border hover:bg-gray-50">Cancelar</button>
+              <button type="button" onClick={exportarReportePersonalizadoJPG} disabled={jornadasDelReporte.length === 0 || exportandoReporte} className="bg-green-600 text-white px-4 py-2 rounded font-semibold hover:bg-green-700 disabled:opacity-50">
+                {exportandoReporte ? "Generando JPG..." : "Descargar en JPG"}
+              </button>
             </div>
-
-            <h3 className="text-lg font-bold mb-4 text-gray-800">
-              📊 Ranking acumulado por jornadas seleccionadas
-            </h3>
-
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm">
-                <thead>
-                  <tr className="bg-gray-800 text-white">
-                    <th className="p-3 border">Pos.</th>
-                    <th className="p-3 border text-left">Participante</th>
-                    {jornadasDelReporte.map((jornada) => (
-                      <th key={jornada.idSupabase} className="p-3 border">
-                        {jornada.nombre}
-                      </th>
-                    ))}
-                    <th className="p-3 border bg-green-700">TOTAL</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {rankingReporte.map((usuario, index) => (
-                    <tr
-                      key={usuario.usuario_id}
-                      className={
-                        index === 0
-                          ? "bg-green-100 font-bold"
-                          : index === 1
-                          ? "bg-yellow-50"
-                          : index === 2
-                          ? "bg-orange-50"
-                          : "bg-white"
-                      }
-                    >
-                      <td className="p-3 border text-center font-bold">
-                        {index + 1}
-                      </td>
-                      <td className="p-3 border font-semibold whitespace-nowrap">
-                        {usuario.nombre}
-                      </td>
-                      {jornadasDelReporte.map((jornada) => (
-                        <td
-                          key={jornada.idSupabase}
-                          className="p-3 border text-center"
-                        >
-                          {usuario.detalleJornadas[jornada.idSupabase] || 0}
-                        </td>
-                      ))}
-                      <td className="p-3 border text-center font-bold text-green-700 bg-green-50">
-                        {usuario.totalSeleccionado}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <p className="text-xs text-gray-500 mt-3">
-              El ranking suma únicamente las jornadas seleccionadas. Si hay empate,
-              los participantes comparten el lugar de ganador y se muestran ordenados alfabéticamente.
-            </p>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
 
       {jornadaActiva && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
