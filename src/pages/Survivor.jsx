@@ -29,6 +29,12 @@ export default function Survivor() {
   const [guardandoModalidad, setGuardandoModalidad] = useState(false);
   const [errorModalidad, setErrorModalidad] = useState("");
 
+  // NUEVO: histórico de temporadas anteriores
+  const [mostrarHistorico, setMostrarHistorico] = useState(false);
+  const [cargandoHistorico, setCargandoHistorico] = useState(false);
+  const [historicoTemporadas, setHistoricoTemporadas] = useState([]);
+  const [errorHistorico, setErrorHistorico] = useState("");
+
   useEffect(() => {
     cargarDatos();
   }, []);
@@ -36,9 +42,13 @@ export default function Survivor() {
   const estaEliminado = vidasPerdidas >= 3;
   const vidasRestantes = Math.max(0, 3 - vidasPerdidas);
 
+  // La ventana de eliminación solo puede estar abierta
+  // cuando realmente se han perdido las tres vidas.
   useEffect(() => {
     if (estaEliminado) {
       setMostrarModalEliminado(true);
+    } else {
+      setMostrarModalEliminado(false);
     }
   }, [estaEliminado]);
 
@@ -124,8 +134,6 @@ export default function Survivor() {
 
     if (!contexto) return;
 
-    // Se carga el contexto de temporada incluso cuando
-    // el usuario todavía no ha elegido una modalidad.
     await cargarDatosSurvivor(
       contexto.temporadaId,
       contexto.user
@@ -160,7 +168,6 @@ export default function Survivor() {
         user = usuarioActual;
       }
 
-      // 1. Obtener únicamente las jornadas de la temporada activa.
       const { data: jornadas, error: errorJornadas } = await supabase
         .from("jornadas")
         .select("*")
@@ -175,7 +182,6 @@ export default function Survivor() {
 
       setJornadasTemporada(jornadasActuales);
 
-      // 2. Identificar la jornada activa dentro de esa temporada.
       const jornadasActivas = jornadasActuales.filter(
         (j) => j.activa === true
       );
@@ -192,6 +198,7 @@ export default function Survivor() {
 
       if (jornada?.fecha_limite) {
         const horaMexico = await obtenerHoraMexico();
+
         setJornadaCerrada(
           horaMexico >= new Date(jornada.fecha_limite)
         );
@@ -199,10 +206,8 @@ export default function Survivor() {
         setJornadaCerrada(false);
       }
 
-      // 3. Obtener los IDs de las jornadas de esta temporada.
       const idsJornadas = jornadasActuales.map((j) => j.id);
 
-      // 4. Cargar partidos exclusivamente de esas jornadas.
       let partidosData = [];
 
       if (idsJornadas.length > 0) {
@@ -212,7 +217,6 @@ export default function Survivor() {
           .in("jornada_id", idsJornadas);
 
         if (error) {
-          // Compatibilidad por si la columna pospuesto no está disponible.
           const { data: fallbackData, error: fallbackError } =
             await supabase
               .from("partidos")
@@ -234,7 +238,6 @@ export default function Survivor() {
 
       setTodosLosPartidos(partidosData);
 
-      // 5. Cargar selecciones exclusivamente de las jornadas actuales.
       let seleccionesData = [];
 
       if (idsJornadas.length > 0) {
@@ -254,9 +257,9 @@ export default function Survivor() {
 
       setSeleccionesTemporada(seleccionesData);
 
-      // 6. Actualizar interfaz con los datos filtrados.
       if (jornada) {
         await cargarEquiposDisponibles(jornada, partidosData);
+
         await cargarSeleccionActual(
           jornada,
           partidosData,
@@ -399,10 +402,7 @@ export default function Survivor() {
   // EQUIPOS DISPONIBLES
   // =====================================================
 
-  const cargarEquiposDisponibles = async (
-    jornada,
-    partidos
-  ) => {
+  const cargarEquiposDisponibles = async (jornada, partidos) => {
     if (!jornada) {
       setEquiposDisponibles([]);
       return;
@@ -547,7 +547,7 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // HISTORIAL: SOLO JORNADAS DE LA TEMPORADA ACTIVA
+  // HISTORIAL DE LA TEMPORADA ACTIVA
   // =====================================================
 
   const cargarHistorial = async (
@@ -680,6 +680,7 @@ export default function Survivor() {
 
       return {
         ...seleccion,
+        id: seleccion.id || `seleccion-${jornada.id}`,
         nombreJornada: jornada.nombre || `Jornada ${jornada.id}`,
         equipo: nombreEquipoConRival,
         puntos,
@@ -693,6 +694,290 @@ export default function Survivor() {
   };
 
   // =====================================================
+  // NUEVO: CARGAR HISTÓRICO DE TODAS LAS TEMPORADAS
+  // EXCEPTO LA TEMPORADA ACTIVA
+  // SOLO DEL USUARIO AUTENTICADO
+  // =====================================================
+
+  const cargarHistoricoCompleto = async () => {
+    setCargandoHistorico(true);
+    setErrorHistorico("");
+    setHistoricoTemporadas([]);
+
+    try {
+      const {
+        data: { user },
+        error: errorUsuario,
+      } = await supabase.auth.getUser();
+
+      if (errorUsuario || !user) {
+        throw new Error("No se pudo identificar tu usuario. Inicia sesión nuevamente.");
+      }
+
+      if (!temporadaId) {
+        throw new Error("No se identificó la temporada activa.");
+      }
+
+      // 1. Obtener las jornadas de todas las temporadas anteriores.
+      const { data: jornadasAnteriores, error: errorJornadas } =
+        await supabase
+          .from("jornadas")
+          .select("*")
+          .neq("temporada_id", temporadaId)
+          .order("id", { ascending: true });
+
+      if (errorJornadas) {
+        throw new Error("No se pudieron consultar las temporadas anteriores.");
+      }
+
+      const jornadas = jornadasAnteriores || [];
+
+      if (jornadas.length === 0) {
+        setHistoricoTemporadas([]);
+        return;
+      }
+
+      const idsJornadas = jornadas.map((j) => j.id);
+
+      // 2. Consultar exclusivamente las selecciones del usuario actual.
+      const { data: seleccionesUsuario, error: errorSelecciones } =
+        await supabase
+          .from("survivor")
+          .select("*")
+          .eq("usuario_id", user.id)
+          .in("jornada_id", idsJornadas);
+
+      if (errorSelecciones) {
+        throw new Error("No se pudieron consultar tus selecciones anteriores.");
+      }
+
+      const selecciones = seleccionesUsuario || [];
+
+      // 3. Obtener partidos de las jornadas históricas.
+      const { data: partidosData, error: errorPartidos } =
+        await supabase
+          .from("partidos")
+          .select("id, jornada_id, local, visitante, pospuesto, resultado")
+          .in("jornada_id", idsJornadas);
+
+      let partidos = partidosData || [];
+
+      // Compatibilidad si la columna pospuesto no está disponible.
+      if (errorPartidos) {
+        const { data: partidosAlternativos, error: errorAlternativo } =
+          await supabase
+            .from("partidos")
+            .select("id, jornada_id, local, visitante, resultado")
+            .in("jornada_id", idsJornadas);
+
+        if (errorAlternativo) {
+          throw new Error("No se pudieron consultar los partidos históricos.");
+        }
+
+        partidos = (partidosAlternativos || []).map((p) => ({
+          ...p,
+          pospuesto: false,
+        }));
+      }
+
+      // 4. Obtener las temporadas a las que pertenecen esas jornadas.
+      const idsTemporadas = [
+        ...new Set(jornadas.map((j) => j.temporada_id)),
+      ];
+
+      const { data: temporadasData, error: errorTemporadas } =
+        await supabase
+          .from("temporadas")
+          .select("*")
+          .in("id", idsTemporadas);
+
+      if (errorTemporadas) {
+        throw new Error("No se pudieron consultar los nombres de las temporadas.");
+      }
+
+      const temporadas = temporadasData || [];
+      const horaMexico = await obtenerHoraMexico();
+
+      // 5. Procesar cada temporada por separado.
+      const temporadasProcesadas = temporadas.map((temporada) => {
+        const jornadasDeTemporada = jornadas
+          .filter(
+            (j) => String(j.temporada_id) === String(temporada.id)
+          )
+          .sort((a, b) => Number(a.id) - Number(b.id));
+
+        let puntosTemporada = 0;
+        let vidasTemporada = 0;
+
+        const historialTemporada = jornadasDeTemporada.map((jornada) => {
+          const seleccion = selecciones.find(
+            (s) => String(s.jornada_id) === String(jornada.id)
+          );
+
+          const esJornadaCerrada = jornada.fecha_limite
+            ? horaMexico >= new Date(jornada.fecha_limite)
+            : false;
+
+          // Jornada cerrada sin selección: pierde una vida.
+          if (!seleccion && esJornadaCerrada) {
+            vidasTemporada++;
+
+            return {
+              id: `historico-${jornada.id}`,
+              nombreJornada: jornada.nombre || `Jornada ${jornada.id}`,
+              equipo: "Sin selección",
+              resultado: "❌ Perdió (Sin selección)",
+              puntos: 0,
+            };
+          }
+
+          // Jornada todavía pendiente.
+          if (!seleccion) {
+            return {
+              id: `historico-${jornada.id}`,
+              nombreJornada: jornada.nombre || `Jornada ${jornada.id}`,
+              equipo: "Sin selección",
+              resultado: "Pendiente",
+              puntos: 0,
+            };
+          }
+
+          let nombreEquipo = seleccion.equipo || "";
+          let nombreRival = null;
+
+          if (nombreEquipo.includes(" (vs ")) {
+            const partes = nombreEquipo.split(" (vs ");
+            nombreEquipo = partes[0].trim();
+            nombreRival = partes[1].replace(")", "").trim();
+          }
+
+          const equipoNormalizado = nombreEquipo.trim().toLowerCase();
+          const rivalNormalizado = nombreRival?.trim().toLowerCase();
+
+          const partido = partidos.find((p) => {
+            if (String(p.jornada_id) !== String(jornada.id)) {
+              return false;
+            }
+
+            const local = (p.local || "").trim().toLowerCase();
+            const visitante = (p.visitante || "").trim().toLowerCase();
+
+            const participaEquipo =
+              local === equipoNormalizado ||
+              visitante === equipoNormalizado;
+
+            if (!participaEquipo) return false;
+
+            if (rivalNormalizado) {
+              return (
+                (local === equipoNormalizado &&
+                  visitante === rivalNormalizado) ||
+                (visitante === equipoNormalizado &&
+                  local === rivalNormalizado)
+              );
+            }
+
+            return true;
+          });
+
+          let puntos = 0;
+          let resultado = "Pendiente";
+          let equipoConRival = seleccion.equipo;
+
+          if (partido) {
+            const equipoEsLocal =
+              (partido.local || "").trim().toLowerCase() === equipoNormalizado;
+
+            const rival = equipoEsLocal
+              ? partido.visitante
+              : partido.local;
+
+            equipoConRival = `${nombreEquipo} (vs ${rival})`;
+
+            if (partido.pospuesto === true) {
+              resultado = "⏸️ Pospuesto";
+            } else if (partido.resultado) {
+              const res = partido.resultado.toUpperCase();
+
+              if (equipoEsLocal) {
+                if (res === "L") {
+                  puntos = 3;
+                  resultado = "✅ Ganó";
+                } else if (res === "E") {
+                  puntos = 1;
+                  resultado = "🤝 Empató";
+                } else if (res === "V") {
+                  resultado = "❌ Perdió";
+                }
+              } else {
+                if (res === "V") {
+                  puntos = 3;
+                  resultado = "✅ Ganó";
+                } else if (res === "E") {
+                  puntos = 1;
+                  resultado = "🤝 Empató";
+                } else if (res === "L") {
+                  resultado = "❌ Perdió";
+                }
+              }
+            }
+          }
+
+          puntosTemporada += puntos;
+
+          if (resultado.includes("Perdió")) {
+            vidasTemporada++;
+          }
+
+          return {
+            ...seleccion,
+            id: seleccion.id || `historico-${jornada.id}`,
+            nombreJornada: jornada.nombre || `Jornada ${jornada.id}`,
+            equipo: equipoConRival,
+            resultado,
+            puntos,
+          };
+        });
+
+        // Nombre de temporada: utiliza la columna que exista.
+        const nombreTemporada =
+          temporada.nombre ||
+          temporada.temporada ||
+          temporada.titulo ||
+          temporada.descripcion ||
+          `Temporada ${temporada.id}`;
+
+        return {
+          id: temporada.id,
+          nombre: nombreTemporada,
+          puntos: puntosTemporada,
+          vidasPerdidas: vidasTemporada,
+          vidasRestantes: Math.max(0, 3 - vidasTemporada),
+          eliminado: vidasTemporada >= 3,
+          historial: historialTemporada,
+        };
+      });
+
+      // Mostrar temporadas de la más reciente a la más antigua.
+      temporadasProcesadas.sort(
+        (a, b) => Number(b.id) - Number(a.id)
+      );
+
+      setHistoricoTemporadas(temporadasProcesadas);
+    } catch (error) {
+      console.error("Error al cargar histórico:", error);
+      setErrorHistorico(error.message || "No se pudo cargar el histórico.");
+    } finally {
+      setCargandoHistorico(false);
+    }
+  };
+
+  const abrirHistorico = async () => {
+    setMostrarHistorico(true);
+    await cargarHistoricoCompleto();
+  };
+
+  // =====================================================
   // GUARDAR SELECCIÓN
   // =====================================================
 
@@ -702,9 +987,7 @@ export default function Survivor() {
       return;
     }
 
-    if (
-      !["survivor", "ambas"].includes(modalidad)
-    ) {
+    if (!["survivor", "ambas"].includes(modalidad)) {
       alert("No tienes habilitada la modalidad Survivor.");
       return;
     }
@@ -775,9 +1058,6 @@ export default function Survivor() {
 
     const valorAGuardar = `${nombreEquipo} (vs ${nombreRival})`;
 
-    // Contar únicamente selecciones de la temporada activa.
-    // Se excluye la jornada actual porque se está reemplazando
-    // o actualizando su selección.
     const seleccionesAnteriores = seleccionesTemporada.filter(
       (s) => String(s.jornada_id) !== String(jornadaActiva.id)
     );
@@ -797,8 +1077,6 @@ export default function Survivor() {
       return;
     }
 
-    // Mantengo el mecanismo de eliminación e inserción que ya utilizaba
-    // tu archivo original.
     const { error: errorEliminar } = await supabase
       .from("survivor")
       .delete()
@@ -827,6 +1105,88 @@ export default function Survivor() {
     setMensajeAdvertencia("");
 
     await cargarDatosSurvivor(temporadaId, user);
+  };
+
+  // =====================================================
+  // COMPONENTE VISUAL PARA MOSTRAR UNA JORNADA
+  // =====================================================
+
+  const renderFilaHistorial = (item, index) => {
+    let statusColor =
+      "bg-slate-100 text-slate-600 border-slate-200";
+
+    let statusIcon = "⏳";
+
+    if (item.resultado.includes("Ganó")) {
+      statusColor =
+        "bg-emerald-50 text-emerald-700 border-emerald-200";
+      statusIcon = "✅";
+    } else if (item.resultado.includes("Empató")) {
+      statusColor =
+        "bg-amber-50 text-amber-700 border-amber-200";
+      statusIcon = "🤝";
+    } else if (
+      item.resultado.includes("Perdió") ||
+      item.resultado.includes("No elegible")
+    ) {
+      statusColor =
+        "bg-red-50 text-red-700 border-red-200";
+      statusIcon = "❌";
+    } else if (item.resultado.includes("Pospuesto")) {
+      statusColor =
+        "bg-blue-50 text-blue-700 border-blue-200";
+      statusIcon = "⏸️";
+    }
+
+    return (
+      <div
+        key={item.id}
+        className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-slate-50 transition gap-3"
+      >
+        <div className="flex items-center gap-4">
+          <div className="flex flex-col items-center justify-center w-12 h-12 rounded-full bg-white border border-slate-200 text-slate-500 font-bold text-[10px] text-center leading-tight shadow-sm uppercase">
+            Jor<br />{index + 1}
+          </div>
+
+          <div>
+            <p className="font-bold text-slate-800">
+              {item.nombreJornada}
+            </p>
+            <p className="text-sm text-slate-600">
+              {item.equipo}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 sm:gap-6 pl-16 sm:pl-0">
+          <span
+            className={`px-3 py-1.5 rounded-lg text-sm font-bold border flex items-center gap-1.5 whitespace-nowrap ${statusColor}`}
+          >
+            {statusIcon}{" "}
+            {item.resultado.replace(
+              /✅ |❌ |🤝 |⏸️ /g,
+              ""
+            )}
+          </span>
+
+          <div className="text-center min-w-[3rem]">
+            <span className="block text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+              Pts
+            </span>
+
+            <span
+              className={`text-xl font-extrabold ${
+                item.puntos > 0
+                  ? "text-emerald-600"
+                  : "text-slate-400"
+              }`}
+            >
+              +{item.puntos}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   // =====================================================
@@ -979,6 +1339,14 @@ export default function Survivor() {
               🏆 Ranking
             </Link>
 
+            {/* NUEVO BOTÓN HISTÓRICO */}
+            <button
+              onClick={abrirHistorico}
+              className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition shadow-sm flex items-center gap-2"
+            >
+              📚 Histórico
+            </button>
+
             <button
               onClick={() => setMostrarReglas(true)}
               className="px-4 py-2 bg-amber-100 text-amber-800 border border-amber-200 rounded-lg font-medium hover:bg-amber-200 transition shadow-sm flex items-center gap-2"
@@ -1040,7 +1408,7 @@ export default function Survivor() {
           )}
         </div>
 
-        {/* Stats Cards */}
+        {/* Estadísticas */}
         <div className="grid grid-cols-2 gap-4">
           <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col items-center justify-center text-center">
             <span className="text-slate-500 text-xs font-bold uppercase tracking-wider">
@@ -1089,7 +1457,7 @@ export default function Survivor() {
           </div>
         </div>
 
-        {/* Team Usage Chips */}
+        {/* Uso de equipos */}
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
           <h2 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
             📊 Uso de Equipos{" "}
@@ -1139,7 +1507,7 @@ export default function Survivor() {
           )}
         </div>
 
-        {/* Active Jornada Selection */}
+        {/* Selección de jornada activa */}
         {jornadaActiva && (
           <div
             className={`bg-white p-5 md:p-6 rounded-2xl shadow-md border-2 transition-all ${
@@ -1316,91 +1684,17 @@ export default function Survivor() {
           </div>
         )}
 
-        {/* History Timeline */}
+        {/* Historial de la temporada activa */}
         <div className="bg-white p-5 md:p-6 rounded-2xl shadow-sm border border-slate-100">
           <h2 className="text-xl font-bold text-slate-800 mb-4 flex items-center gap-2">
-            📜 Historial de Selecciones
+            📜 Historial de Selecciones — Temporada actual
           </h2>
 
           {historial.length > 0 ? (
             <div className="space-y-3">
-              {historial.map((item, index) => {
-                let statusColor =
-                  "bg-slate-100 text-slate-600 border-slate-200";
-
-                let statusIcon = "⏳";
-
-                if (item.resultado.includes("Ganó")) {
-                  statusColor =
-                    "bg-emerald-50 text-emerald-700 border-emerald-200";
-                  statusIcon = "✅";
-                } else if (item.resultado.includes("Empató")) {
-                  statusColor =
-                    "bg-amber-50 text-amber-700 border-amber-200";
-                  statusIcon = "🤝";
-                } else if (
-                  item.resultado.includes("Perdió") ||
-                  item.resultado.includes("No elegible")
-                ) {
-                  statusColor =
-                    "bg-red-50 text-red-700 border-red-200";
-                  statusIcon = "❌";
-                } else if (item.resultado.includes("Pospuesto")) {
-                  statusColor =
-                    "bg-blue-50 text-blue-700 border-blue-200";
-                  statusIcon = "⏸️";
-                }
-
-                return (
-                  <div
-                    key={item.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-slate-50 transition gap-3"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="flex flex-col items-center justify-center w-12 h-12 rounded-full bg-white border border-slate-200 text-slate-500 font-bold text-[10px] text-center leading-tight shadow-sm uppercase">
-                        Jor<br />{index + 1}
-                      </div>
-
-                      <div>
-                        <p className="font-bold text-slate-800">
-                          {item.nombreJornada}
-                        </p>
-                        <p className="text-sm text-slate-600">
-                          {item.equipo}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-4 sm:gap-6 pl-16 sm:pl-0">
-                      <span
-                        className={`px-3 py-1.5 rounded-lg text-sm font-bold border flex items-center gap-1.5 whitespace-nowrap ${statusColor}`}
-                      >
-                        {statusIcon}{" "}
-                        {item.resultado.replace(
-                          /✅ |❌ |🤝 |⏸️ /g,
-                          ""
-                        )}
-                      </span>
-
-                      <div className="text-center min-w-[3rem]">
-                        <span className="block text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                          Pts
-                        </span>
-
-                        <span
-                          className={`text-xl font-extrabold ${
-                            item.puntos > 0
-                              ? "text-emerald-600"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          +{item.puntos}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              {historial.map((item, index) =>
+                renderFilaHistorial(item, index)
+              )}
             </div>
           ) : (
             <div className="text-center py-8 text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
@@ -1409,8 +1703,159 @@ export default function Survivor() {
           )}
         </div>
 
+        {/* =================================================
+            NUEVO: MODAL HISTÓRICO DE TEMPORADAS ANTERIORES
+        ================================================== */}
+        {mostrarHistorico && (
+          <div
+            className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 md:p-5 z-50"
+            onClick={() => setMostrarHistorico(false)}
+          >
+            <div
+              className="bg-white rounded-2xl w-full max-w-4xl shadow-2xl relative max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-5 md:p-6 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-extrabold text-slate-900">
+                    📚 Mi Histórico Survivor
+                  </h2>
+                  <p className="text-sm text-slate-500 mt-1">
+                    Tus resultados de temporadas anteriores.
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => setMostrarHistorico(false)}
+                  className="text-slate-500 hover:text-slate-900 text-3xl font-bold w-10 h-10 flex items-center justify-center rounded-full bg-slate-100"
+                  aria-label="Cerrar histórico"
+                >
+                  &times;
+                </button>
+              </div>
+
+              <div className="p-5 md:p-6 overflow-y-auto">
+                {cargandoHistorico ? (
+                  <div className="text-center py-12">
+                    <p className="text-lg font-bold text-slate-700">
+                      Cargando tu histórico...
+                    </p>
+                    <p className="text-sm text-slate-500 mt-2">
+                      Consultando tus resultados de temporadas anteriores.
+                    </p>
+                  </div>
+                ) : errorHistorico ? (
+                  <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-5 text-center">
+                    <p className="font-bold mb-3">
+                      No se pudo cargar tu histórico.
+                    </p>
+                    <p className="text-sm mb-4">{errorHistorico}</p>
+
+                    <button
+                      onClick={cargarHistoricoCompleto}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg font-bold"
+                    >
+                      Reintentar
+                    </button>
+                  </div>
+                ) : historicoTemporadas.length === 0 ? (
+                  <div className="text-center py-12 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                    <p className="text-4xl mb-3">📜</p>
+                    <p className="font-bold text-slate-700">
+                      Todavía no tienes temporadas anteriores.
+                    </p>
+                    <p className="text-sm text-slate-500 mt-2">
+                      Cuando existan temporadas anteriores con jornadas, aparecerán aquí.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {historicoTemporadas.map((temporada) => (
+                      <div
+                        key={temporada.id}
+                        className="border border-slate-200 rounded-2xl overflow-hidden"
+                      >
+                        <div className="bg-slate-800 text-white p-4">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <h3 className="text-xl font-extrabold">
+                                {temporada.nombre}
+                              </h3>
+                              <p className="text-slate-300 text-xs mt-1">
+                                Temporada anterior
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap gap-3">
+                              <div className="bg-white/10 rounded-lg px-3 py-2 text-center">
+                                <span className="block text-xs text-slate-300">
+                                  Puntos
+                                </span>
+                                <span className="font-extrabold text-xl">
+                                  {temporada.puntos}
+                                </span>
+                              </div>
+
+                              <div className="bg-white/10 rounded-lg px-3 py-2 text-center">
+                                <span className="block text-xs text-slate-300">
+                                  Vidas
+                                </span>
+                                <span className="font-extrabold text-xl">
+                                  {temporada.vidasRestantes}/3
+                                </span>
+                              </div>
+
+                              <div className="bg-white/10 rounded-lg px-3 py-2 text-center">
+                                <span className="block text-xs text-slate-300">
+                                  Estado
+                                </span>
+                                <span
+                                  className={`font-bold text-sm ${
+                                    temporada.eliminado
+                                      ? "text-red-300"
+                                      : "text-emerald-300"
+                                  }`}
+                                >
+                                  {temporada.eliminado
+                                    ? "Eliminado"
+                                    : "Sobrevivió"}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-4 space-y-3">
+                          {temporada.historial.length > 0 ? (
+                            temporada.historial.map((item, index) =>
+                              renderFilaHistorial(item, index)
+                            )
+                          ) : (
+                            <p className="text-sm text-slate-500 text-center py-5">
+                              No hay jornadas registradas para esta temporada.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 border-t border-slate-200 flex justify-end">
+                <button
+                  onClick={() => setMostrarHistorico(false)}
+                  className="bg-slate-800 hover:bg-slate-900 text-white font-bold px-6 py-3 rounded-xl"
+                >
+                  Cerrar histórico
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Modal de Eliminación */}
-        {mostrarModalEliminado && (
+        {estaEliminado && mostrarModalEliminado && (
           <div
             className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 transition-opacity"
             onClick={() => setMostrarModalEliminado(false)}
