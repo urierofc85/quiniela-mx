@@ -12,6 +12,10 @@ export default function Participantes() {
   const [cargando, setCargando] = useState(false);
   const [totalEnBD, setTotalEnBD] = useState(null);
 
+  const [temporadaActiva, setTemporadaActiva] = useState(null);
+  const [errorTemporada, setErrorTemporada] = useState("");
+  const [modalidades, setModalidades] = useState({});
+
   useEffect(() => {
     cargarParticipantes();
   }, []);
@@ -19,34 +23,101 @@ export default function Participantes() {
   const cargarParticipantes = async () => {
     setCargando(true);
 
-    const { data, error, count } = await supabase
-      .from("profiles")
-      .select(
-        "id, nombre_usuario, nombre_completo, email, telefono, banco, clabe, rol, solo_survivor, activo",
-        { count: "exact" }
-      )
-      .order("nombre_usuario", { ascending: true });
-    console.log("PARTICIPANTES RECIBIDOS:", data);
-    console.log("ERROR DE CONSULTA:", error);
+    try {
+      // 1. Consultar participantes.
+      const { data, error, count } = await supabase
+        .from("profiles")
+        .select(
+          "id, nombre_usuario, nombre_completo, email, telefono, banco, clabe, rol, solo_survivor, activo",
+          { count: "exact" }
+        )
+        .order("nombre_usuario", { ascending: true });
 
-    if (error) {
+      console.log("PARTICIPANTES RECIBIDOS:", data);
+      console.log("ERROR DE CONSULTA:", error);
+
+      if (error) {
+        throw new Error(
+          "Error al cargar participantes: " + error.message
+        );
+      }
+
+      setTotalEnBD(count);
+
+      setParticipantes(
+        (data || []).map((p) => ({
+          ...p,
+          activo: p.activo !== false,
+        }))
+      );
+
+      setSeleccionados([]);
+
+      // 2. Consultar temporada activa.
+      const { data: temporadas, error: errorTemporada } =
+        await supabase
+          .from("temporadas")
+          .select("id, nombre")
+          .eq("activa", true)
+          .limit(2);
+
+      if (errorTemporada) {
+        throw new Error(
+          "Error al consultar la temporada: " +
+            errorTemporada.message
+        );
+      }
+
+      if (!temporadas || temporadas.length === 0) {
+        setTemporadaActiva(null);
+        setModalidades({});
+        setErrorTemporada("No existe una temporada activa.");
+        return;
+      }
+
+      if (temporadas.length > 1) {
+        setTemporadaActiva(null);
+        setModalidades({});
+        setErrorTemporada(
+          "Hay más de una temporada activa. Debe existir solamente una."
+        );
+        return;
+      }
+
+      const temporada = temporadas[0];
+
+      setTemporadaActiva(temporada);
+      setErrorTemporada("");
+
+      // 3. Consultar modalidades de esa temporada.
+      const { data: asignaciones, error: errorAsignaciones } =
+        await supabase
+          .from("participacion_temporada")
+          .select("usuario_id, modalidad")
+          .eq("temporada_id", temporada.id);
+
+      if (errorAsignaciones) {
+        throw new Error(
+          "Error al consultar las modalidades: " +
+            errorAsignaciones.message
+        );
+      }
+
+      const mapaModalidades = {};
+
+      (asignaciones || []).forEach((asignacion) => {
+        mapaModalidades[asignacion.usuario_id] =
+          asignacion.modalidad;
+      });
+
+      setModalidades(mapaModalidades);
+
+    } catch (error) {
       console.error(error);
-      alert("Error al cargar participantes: " + error.message);
+      alert(error.message);
+    } finally {
       setCargando(false);
-      return;
     }
-
-    setTotalEnBD(count);
-
-    setParticipantes(
-      (data || []).map((p) => ({
-        ...p,
-        activo: p.activo !== false,
-      }))
-    );
-
-    setSeleccionados([]);
-    setCargando(false);
   };
 
   const toggleSeleccion = (id) => {
@@ -58,7 +129,7 @@ export default function Participantes() {
   };
 
   // Operación administrativa centralizada en clever-action.
-  const ejecutarAccion = async (userId, action) => {
+  const ejecutarAccion = async (userId, action, datosExtra = {}) => {
     const {
       data: { session },
       error: sessionError,
@@ -77,6 +148,7 @@ export default function Participantes() {
       body: JSON.stringify({
         userId,
         action,
+        ...datosExtra,
       }),
     });
 
@@ -91,6 +163,51 @@ export default function Participantes() {
     return resultado;
   };
 
+  // Asignar o cambiar modalidad del participante.
+  const cambiarModalidad = async (userId, modalidad) => {
+    if (!temporadaActiva) {
+      alert("No hay una temporada activa para asignar modalidades.");
+      return;
+    }
+
+    const modalidadesPermitidas = [
+      "ambas",
+      "quiniela",
+      "survivor",
+    ];
+
+    if (!modalidadesPermitidas.includes(modalidad)) {
+      alert("La modalidad seleccionada no es válida.");
+      return;
+    }
+
+    setCargando(true);
+
+    try {
+      const resultado = await ejecutarAccion(
+        userId,
+        "assign_modality",
+        { modalidad }
+      );
+
+      setModalidades((prev) => ({
+        ...prev,
+        [userId]: modalidad,
+      }));
+
+      alert(
+        resultado.message ||
+          "Modalidad asignada correctamente."
+      );
+
+    } catch (error) {
+      console.error(error);
+      alert(error.message || "No fue posible asignar la modalidad.");
+    } finally {
+      setCargando(false);
+    }
+  };
+
   const suspenderSeleccionados = async () => {
     if (seleccionados.length === 0) {
       alert("Selecciona al menos un participante.");
@@ -99,7 +216,7 @@ export default function Participantes() {
 
     const confirmacion = window.confirm(
       `¿Suspender ${seleccionados.length} participante(s)?\n\n` +
-      "Se conservarán sus perfiles, quinielas, Survivor, puntajes e historial."
+        "Se conservarán sus perfiles, quinielas, Survivor, puntajes e historial."
     );
 
     if (!confirmacion) return;
@@ -121,8 +238,10 @@ export default function Participantes() {
 
       alert(
         `Participantes suspendidos: ${exitos}\n` +
-        `Operaciones fallidas: ${fallos.length}` +
-        (fallos.length ? `\n\nErrores:\n${fallos.join("\n")}` : "")
+          `Operaciones fallidas: ${fallos.length}` +
+          (fallos.length
+            ? `\n\nErrores:\n${fallos.join("\n")}`
+            : "")
       );
 
       await cargarParticipantes();
@@ -138,7 +257,7 @@ export default function Participantes() {
   const reactivarUsuario = async (userId, nombre) => {
     const confirmacion = window.confirm(
       `¿Reactivar la cuenta de ${nombre}?\n\n` +
-      "El participante podrá volver a acceder a la aplicación."
+        "El participante podrá volver a acceder a la aplicación."
     );
 
     if (!confirmacion) return;
@@ -182,18 +301,41 @@ export default function Participantes() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
         <div className="bg-blue-50 border rounded-xl p-4">
           <p className="text-sm text-gray-600">Total registrados</p>
-          <p className="text-2xl font-bold">{totalEnBD ?? "—"}</p>
+          <p className="text-2xl font-bold">
+            {totalEnBD ?? "—"}
+          </p>
         </div>
 
         <div className="bg-green-50 border rounded-xl p-4">
           <p className="text-sm text-gray-600">Activos</p>
-          <p className="text-2xl font-bold text-green-700">{activos}</p>
+          <p className="text-2xl font-bold text-green-700">
+            {activos}
+          </p>
         </div>
 
         <div className="bg-red-50 border rounded-xl p-4">
           <p className="text-sm text-gray-600">Suspendidos</p>
-          <p className="text-2xl font-bold text-red-700">{inactivos}</p>
+          <p className="text-2xl font-bold text-red-700">
+            {inactivos}
+          </p>
         </div>
+      </div>
+
+      {/* Información de temporada */}
+      <div className="mb-4 p-4 border rounded-lg bg-gray-50">
+        <p className="font-semibold">
+          Temporada de asignación:
+        </p>
+
+        {temporadaActiva ? (
+          <p className="text-green-700 font-semibold">
+            ● {temporadaActiva.nombre}
+          </p>
+        ) : (
+          <p className="text-red-600">
+            {errorTemporada || "Consultando temporada..."}
+          </p>
+        )}
       </div>
 
       <input
@@ -206,7 +348,8 @@ export default function Participantes() {
 
       <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
         <div>
-          Mostrando: <strong>{participantesFiltrados.length}</strong>
+          Mostrando:{" "}
+          <strong>{participantesFiltrados.length}</strong>
         </div>
 
         <div className="flex gap-2 flex-wrap">
@@ -223,7 +366,9 @@ export default function Participantes() {
             disabled={cargando || seleccionados.length === 0}
             className="px-4 py-2 rounded bg-red-600 text-white disabled:bg-gray-400"
           >
-            {cargando ? "Procesando..." : "⛔ Suspender seleccionados"}
+            {cargando
+              ? "Procesando..."
+              : "⛔ Suspender seleccionados"}
           </button>
         </div>
       </div>
@@ -235,6 +380,7 @@ export default function Participantes() {
               <th className="p-3">Seleccionar</th>
               <th className="p-3">Estado</th>
               <th className="p-3">Solo Survivor</th>
+              <th className="p-3">Modalidad</th>
               <th className="p-3 text-left">Usuario</th>
               <th className="p-3 text-left">Nombre completo</th>
               <th className="p-3 text-left">Correo</th>
@@ -284,8 +430,39 @@ export default function Participantes() {
                   </div>
                 </td>
 
-                <td className="p-3">{p.nombre_usuario || "-"}</td>
-                <td className="p-3">{p.nombre_completo || "-"}</td>
+                <td className="p-3 text-center">
+                  {p.rol !== "admin" ? (
+                    <select
+                      value={modalidades[p.id] || ""}
+                      onChange={(e) =>
+                        cambiarModalidad(p.id, e.target.value)
+                      }
+                      disabled={
+                        cargando ||
+                        !temporadaActiva
+                      }
+                      className="border rounded-lg p-2 min-w-32 bg-white disabled:bg-gray-100"
+                    >
+                      <option value="" disabled>
+                        Pendiente
+                      </option>
+                      <option value="ambas">Ambas</option>
+                      <option value="quiniela">Quiniela</option>
+                      <option value="survivor">Survivor</option>
+                    </select>
+                  ) : (
+                    <span className="text-gray-400">No aplica</span>
+                  )}
+                </td>
+
+                <td className="p-3">
+                  {p.nombre_usuario || "-"}
+                </td>
+
+                <td className="p-3">
+                  {p.nombre_completo || "-"}
+                </td>
+
                 <td className="p-3">{p.email || "-"}</td>
                 <td className="p-3">{p.telefono || "-"}</td>
                 <td className="p-3">{p.banco || "-"}</td>
@@ -309,7 +486,9 @@ export default function Participantes() {
                       onClick={() =>
                         reactivarUsuario(
                           p.id,
-                          p.nombre_usuario || p.email || "participante"
+                          p.nombre_usuario ||
+                            p.email ||
+                            "participante"
                         )
                       }
                       disabled={cargando}
@@ -325,7 +504,7 @@ export default function Participantes() {
             {participantesFiltrados.length === 0 && (
               <tr>
                 <td
-                  colSpan="11"
+                  colSpan="12"
                   className="p-6 text-center text-gray-500"
                 >
                   No se encontraron participantes.
