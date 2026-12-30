@@ -18,8 +18,12 @@ export default function Quiniela() {
 
   const [mostrarModal, setMostrarModal] = useState(false);
 
-  const [esSoloSurvivor, setEsSoloSurvivor] = useState(false);
+  const [modalidad, setModalidad] = useState(null);
+  const [temporadaId, setTemporadaId] = useState(null);
   const [cargandoPerfil, setCargandoPerfil] = useState(true);
+  const [guardandoModalidad, setGuardandoModalidad] = useState(false);
+  const [mensajeModalidad, setMensajeModalidad] = useState("");
+  const [puedeCambiarModalidad, setPuedeCambiarModalidad] = useState(false);
 
   useEffect(() => {
     cargarDatosIniciales();
