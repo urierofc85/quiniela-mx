@@ -15,7 +15,7 @@ export default function Partidos() {
 
   const [cargandoTemporadas, setCargandoTemporadas] = useState(true);
   const [cargandoJornadas, setCargandoJornadas] = useState(false);
-  const [cargandoEquipos, setCargandoEquipos] = useState(false);
+  const [cargandoEquipos, setCargandoEquipos] = useState(true);
   const [guardando, setGuardando] = useState(false);
 
   const [partidos, setPartidos] = useState(
@@ -31,6 +31,7 @@ export default function Partidos() {
 
   useEffect(() => {
     cargarTemporadas();
+    cargarEquiposHistoricos();
   }, []);
 
   useEffect(() => {
@@ -39,7 +40,6 @@ export default function Partidos() {
     } else {
       setJornadas([]);
       setJornadaId("");
-      setEquiposDisponibles([]);
     }
   }, [temporadaId]);
 
@@ -62,7 +62,6 @@ export default function Partidos() {
 
       setTemporadas(lista);
 
-      // Seleccionar automáticamente la temporada activa.
       const temporadaActiva = lista.find(
         (temporada) => temporada.activa === true
       );
@@ -72,27 +71,70 @@ export default function Partidos() {
       } else if (lista.length > 0) {
         setTemporadaId(String(lista[0].id));
       }
-
     } catch (error) {
       console.error("Error al cargar temporadas:", error);
       alert("No fue posible cargar las temporadas.");
-
     } finally {
       setCargandoTemporadas(false);
     }
   };
 
   // =====================================================
-  // CARGAR JORNADAS Y EQUIPOS DE LA TEMPORADA
+  // CARGAR EQUIPOS DESDE EL HISTÓRICO
+  // =====================================================
+
+  const cargarEquiposHistoricos = async () => {
+    setCargandoEquipos(true);
+
+    try {
+      const { data, error } = await supabase
+        .from("partidos_historicos")
+        .select("local, visita");
+
+      if (error) throw error;
+
+      const nombresEquipos = new Set();
+
+      (data || []).forEach((partido) => {
+        if (partido.local && partido.local.trim()) {
+          nombresEquipos.add(partido.local.trim());
+        }
+
+        if (partido.visita && partido.visita.trim()) {
+          nombresEquipos.add(partido.visita.trim());
+        }
+      });
+
+      const listaEquipos = Array.from(nombresEquipos).sort(
+        (a, b) => a.localeCompare(b, "es")
+      );
+
+      setEquiposDisponibles(listaEquipos);
+
+      console.log(
+        "Equipos cargados desde partidos_historicos:",
+        listaEquipos.length
+      );
+    } catch (error) {
+      console.error("Error al cargar equipos históricos:", error);
+
+      alert(
+        "No fue posible cargar los equipos del histórico: " +
+          error.message
+      );
+    } finally {
+      setCargandoEquipos(false);
+    }
+  };
+
+  // =====================================================
+  // CARGAR JORNADAS DE LA TEMPORADA
   // =====================================================
 
   const cargarJornadasTemporada = async (id) => {
     setCargandoJornadas(true);
-    setCargandoEquipos(true);
-
     setJornadas([]);
     setJornadaId("");
-    setEquiposDisponibles([]);
 
     setPartidos(
       Array.from({ length: 9 }, () => ({
@@ -102,67 +144,23 @@ export default function Partidos() {
     );
 
     try {
-      // Obtener jornadas exclusivamente de la temporada seleccionada.
-      const { data: jornadasData, error: errorJornadas } =
-        await supabase
-          .from("jornadas")
-          .select("*")
-          .eq("temporada_id", Number(id))
-          .order("id", { ascending: true });
+      const { data, error } = await supabase
+        .from("jornadas")
+        .select("*")
+        .eq("temporada_id", Number(id))
+        .order("id", { ascending: true });
 
-      if (errorJornadas) throw errorJornadas;
+      if (error) throw error;
 
-      const listaJornadas = jornadasData || [];
-
-      setJornadas(listaJornadas);
-
-      // Obtener equipos de todos los partidos de esta temporada.
-      if (listaJornadas.length > 0) {
-        const idsJornadas = listaJornadas.map(
-          (jornada) => jornada.id
-        );
-
-        const { data: partidosData, error: errorPartidos } =
-          await supabase
-            .from("partidos")
-            .select("local, visitante")
-            .in("jornada_id", idsJornadas);
-
-        if (errorPartidos) throw errorPartidos;
-
-        const nombresEquipos = new Set();
-
-        (partidosData || []).forEach((partido) => {
-          if (partido.local) {
-            nombresEquipos.add(partido.local.trim());
-          }
-
-          if (partido.visitante) {
-            nombresEquipos.add(partido.visitante.trim());
-          }
-        });
-
-        const listaEquipos = Array.from(nombresEquipos).sort(
-          (a, b) => a.localeCompare(b)
-        );
-
-        setEquiposDisponibles(listaEquipos);
-      }
-
+      setJornadas(data || []);
     } catch (error) {
-      console.error(
-        "Error al cargar jornadas y equipos:",
-        error
-      );
+      console.error("Error al cargar jornadas:", error);
 
       alert(
-        "No fue posible cargar la información de la temporada: " +
-        error.message
+        "No fue posible cargar las jornadas: " + error.message
       );
-
     } finally {
       setCargandoJornadas(false);
-      setCargandoEquipos(false);
     }
   };
 
@@ -208,7 +206,6 @@ export default function Partidos() {
       return;
     }
 
-    // Verificar que la jornada pertenezca a la temporada.
     const jornadaSeleccionada = jornadas.find(
       (jornada) => String(jornada.id) === String(jornadaId)
     );
@@ -224,7 +221,6 @@ export default function Partidos() {
       return;
     }
 
-    // Preparar registros completos.
     const registros = partidos
       .filter(
         (partido) =>
@@ -238,22 +234,39 @@ export default function Partidos() {
       }));
 
     if (registros.length === 0) {
-      alert(
-        "Debes seleccionar local y visitante en al menos un partido."
-      );
+      alert("Debes capturar al menos un partido completo.");
       return;
     }
 
-    // Evitar que un equipo juegue contra sí mismo.
     const partidoInvalido = registros.find(
       (partido) => partido.local === partido.visitante
     );
 
     if (partidoInvalido) {
-      alert(
-        "Un equipo no puede jugar contra sí mismo. Revisa los partidos capturados."
-      );
+      alert("Un equipo no puede jugar contra sí mismo.");
       return;
+    }
+
+    // Evitar que un equipo aparezca en dos partidos
+    // de la misma jornada.
+    const equiposUtilizados = new Set();
+
+    for (const partido of registros) {
+      const local = partido.local.toLowerCase();
+      const visitante = partido.visitante.toLowerCase();
+
+      if (
+        equiposUtilizados.has(local) ||
+        equiposUtilizados.has(visitante)
+      ) {
+        alert(
+          "Un equipo aparece en más de un partido. Revisa la jornada."
+        );
+        return;
+      }
+
+      equiposUtilizados.add(local);
+      equiposUtilizados.add(visitante);
     }
 
     setGuardando(true);
@@ -266,25 +279,19 @@ export default function Partidos() {
       if (error) throw error;
 
       alert(
-        `¡Éxito! Se guardaron ${registros.length} partidos correctamente en ${jornadaSeleccionada.nombre}.`
+        `Se guardaron ${registros.length} partidos correctamente.`
       );
 
-      // Limpiar formulario.
       setPartidos(
         Array.from({ length: 9 }, () => ({
           local: "",
           visitante: "",
         }))
       );
-
-      // Actualizar catálogo de equipos de la temporada.
-      await cargarJornadasTemporada(temporadaId);
-
     } catch (error) {
       console.error("Error al guardar partidos:", error);
 
       alert("Error al guardar: " + error.message);
-
     } finally {
       setGuardando(false);
     }
@@ -321,68 +328,41 @@ export default function Partidos() {
         ⚽ Carga Masiva de Partidos
       </h1>
 
-      {/* SELECCIÓN DE LIGA, TEMPORADA Y JORNADA */}
+      {/* FILTROS */}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
 
-        {/* LIGA */}
-
         <div>
-          <label
-            className="block text-sm font-semibold mb-2"
-            style={{ color: "#374151" }}
-          >
+          <label className="block text-sm font-semibold mb-2 text-gray-700">
             1. Liga:
           </label>
 
           <select
             className="w-full p-2 border rounded"
-            style={{
-              backgroundColor: "#ffffff",
-              borderColor: "#d1d5db",
-              color: "#111827",
-            }}
             value={ligaSeleccionada}
             onChange={(e) =>
               setLigaSeleccionada(e.target.value)
             }
           >
-            <option value="Liga MX">
-              🇲🇽 Liga MX
-            </option>
+            <option value="Liga MX">🇲🇽 Liga MX</option>
           </select>
         </div>
 
-        {/* TEMPORADA */}
-
         <div>
-          <label
-            className="block text-sm font-semibold mb-2"
-            style={{ color: "#374151" }}
-          >
+          <label className="block text-sm font-semibold mb-2 text-gray-700">
             2. Temporada:
           </label>
 
           <select
             className="w-full p-2 border rounded"
-            style={{
-              backgroundColor: "#ffffff",
-              borderColor: "#d1d5db",
-              color: "#111827",
-            }}
             value={temporadaId}
             onChange={(e) =>
               cambiarTemporada(e.target.value)
             }
-            disabled={
-              cargandoTemporadas ||
-              temporadas.length === 0
-            }
+            disabled={cargandoTemporadas}
           >
             <option value="">
-              {cargandoTemporadas
-                ? "Cargando temporadas..."
-                : "-- Seleccionar Temporada --"}
+              -- Seleccionar Temporada --
             </option>
 
             {temporadas.map((temporada) => (
@@ -398,27 +378,15 @@ export default function Partidos() {
           </select>
         </div>
 
-        {/* JORNADA */}
-
         <div>
-          <label
-            className="block text-sm font-semibold mb-2"
-            style={{ color: "#374151" }}
-          >
+          <label className="block text-sm font-semibold mb-2 text-gray-700">
             3. Jornada:
           </label>
 
           <select
             className="w-full p-2 border rounded"
-            style={{
-              backgroundColor: "#ffffff",
-              borderColor: "#d1d5db",
-              color: "#111827",
-            }}
             value={jornadaId}
-            onChange={(e) =>
-              setJornadaId(e.target.value)
-            }
+            onChange={(e) => setJornadaId(e.target.value)}
             disabled={
               !temporadaId ||
               cargandoJornadas ||
@@ -428,120 +396,84 @@ export default function Partidos() {
             <option value="">
               {cargandoJornadas
                 ? "Cargando jornadas..."
-                : jornadas.length === 0
-                ? "Sin jornadas disponibles"
                 : "-- Seleccionar Jornada --"}
             </option>
 
             {jornadas.map((jornada) => (
-              <option
-                key={jornada.id}
-                value={jornada.id}
-              >
+              <option key={jornada.id} value={jornada.id}>
                 {jornada.nombre}
               </option>
             ))}
           </select>
         </div>
-
       </div>
 
       {/* INFORMACIÓN DE TEMPORADA */}
 
       {temporadaActual && (
         <div className="p-3 mb-6 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-sm">
-          <strong>Temporada seleccionada:</strong>{" "}
+          <strong>Temporada:</strong>{" "}
           {temporadaActual.nombre ||
             `Temporada ${temporadaActual.id}`}
 
           {temporadaActual.activa && (
-            <span className="ml-2 text-xs font-bold text-emerald-700">
+            <span className="ml-2 font-bold text-green-700">
               ● ACTIVA
             </span>
           )}
 
           <p className="mt-1">
-            Las jornadas y el catálogo de equipos corresponden exclusivamente a esta temporada.
+            Las jornadas pertenecen a esta temporada. El
+            catálogo de equipos se obtiene del histórico general.
           </p>
         </div>
       )}
 
-      {/* AVISOS */}
+      {/* ESTADO DEL CATÁLOGO */}
 
-      {cargandoTemporadas && (
-        <div className="p-4 mb-6 text-center rounded bg-gray-100 text-gray-600">
-          Cargando temporadas...
-        </div>
-      )}
-
-      {!cargandoTemporadas &&
-        temporadas.length === 0 && (
-          <div className="p-4 mb-6 text-center rounded bg-red-50 border border-red-200 text-red-700">
-            No existen temporadas registradas.
-          </div>
+      <div className="mb-5 p-3 rounded border bg-gray-50 text-sm text-gray-700">
+        {cargandoEquipos ? (
+          "Cargando equipos del histórico..."
+        ) : (
+          <>
+            <strong>Equipos disponibles:</strong>{" "}
+            {equiposDisponibles.length}
+            {equiposDisponibles.length > 0
+              ? " equipos cargados desde partidos históricos."
+              : " No se encontraron equipos."}
+          </>
         )}
+      </div>
 
       {cargandoJornadas && (
-        <div className="p-4 mb-6 text-center rounded bg-gray-100 text-gray-600">
-          Cargando jornadas de la temporada...
-        </div>
+        <p className="mb-4 text-gray-600">
+          Cargando jornadas...
+        </p>
       )}
 
       {!cargandoJornadas &&
         temporadaId &&
         jornadas.length === 0 && (
-          <div className="p-4 mb-6 text-center rounded bg-amber-50 border border-amber-200 text-amber-800">
-            Esta temporada todavía no tiene jornadas registradas.
+          <div className="p-3 mb-4 rounded bg-yellow-50 text-yellow-800">
+            Esta temporada todavía no tiene jornadas.
           </div>
         )}
 
-      {cargandoEquipos ? (
-        <div className="p-4 mb-6 text-center rounded bg-gray-100 text-gray-600">
-          Cargando catálogo de equipos de la temporada...
-        </div>
-      ) : temporadaId &&
-        jornadas.length > 0 &&
-        equiposDisponibles.length === 0 ? (
-        <div className="p-4 mb-6 text-center rounded bg-red-50 border border-red-200 text-red-700">
-          No se encontraron equipos registrados en esta temporada.
-        </div>
-      ) : null}
+      {/* PARTIDOS */}
 
-      {/* FORMULARIO DE PARTIDOS */}
-
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "12px",
-        }}
-      >
+      <div className="flex flex-col gap-3">
         {partidos.map((partido, index) => (
           <div
             key={index}
-            className="grid grid-cols-2 gap-3 p-3 rounded"
-            style={{
-              backgroundColor: "#f9fafb",
-              border: "1px solid #e5e7eb",
-            }}
+            className="grid grid-cols-2 gap-3 p-3 rounded border bg-gray-50"
           >
-            {/* LOCAL */}
-
             <div>
-              <span
-                className="text-xs font-semibold block mb-1"
-                style={{ color: "#6b7280" }}
-              >
+              <label className="text-xs font-semibold block mb-1 text-gray-600">
                 Partido {index + 1} - Local
-              </span>
+              </label>
 
               <select
-                className="w-full p-2 border rounded"
-                style={{
-                  backgroundColor: "#ffffff",
-                  borderColor: "#d1d5db",
-                  color: "#111827",
-                }}
+                className="w-full p-2 border rounded bg-white"
                 value={partido.local}
                 onChange={(e) =>
                   actualizarPartido(
@@ -551,13 +483,11 @@ export default function Partidos() {
                   )
                 }
                 disabled={
-                  equiposDisponibles.length === 0 ||
-                  cargandoEquipos
+                  cargandoEquipos ||
+                  equiposDisponibles.length === 0
                 }
               >
-                <option value="">
-                  -- Seleccionar Local --
-                </option>
+                <option value="">-- Local --</option>
 
                 {equiposDisponibles.map((equipo) => (
                   <option
@@ -571,23 +501,13 @@ export default function Partidos() {
               </select>
             </div>
 
-            {/* VISITANTE */}
-
             <div>
-              <span
-                className="text-xs font-semibold block mb-1"
-                style={{ color: "#6b7280" }}
-              >
+              <label className="text-xs font-semibold block mb-1 text-gray-600">
                 Partido {index + 1} - Visitante
-              </span>
+              </label>
 
               <select
-                className="w-full p-2 border rounded"
-                style={{
-                  backgroundColor: "#ffffff",
-                  borderColor: "#d1d5db",
-                  color: "#111827",
-                }}
+                className="w-full p-2 border rounded bg-white"
                 value={partido.visitante}
                 onChange={(e) =>
                   actualizarPartido(
@@ -597,13 +517,11 @@ export default function Partidos() {
                   )
                 }
                 disabled={
-                  equiposDisponibles.length === 0 ||
-                  cargandoEquipos
+                  cargandoEquipos ||
+                  equiposDisponibles.length === 0
                 }
               >
-                <option value="">
-                  -- Seleccionar Visitante --
-                </option>
+                <option value="">-- Visitante --</option>
 
                 {equiposDisponibles.map((equipo) => (
                   <option
@@ -616,12 +534,11 @@ export default function Partidos() {
                 ))}
               </select>
             </div>
-
           </div>
         ))}
       </div>
 
-      {/* BOTÓN GUARDAR */}
+      {/* GUARDAR */}
 
       <button
         onClick={guardarPartidos}
@@ -633,7 +550,7 @@ export default function Partidos() {
           !jornadaId ||
           equiposDisponibles.length === 0
         }
-        className="w-full mt-6 py-3 px-6 rounded text-white font-semibold transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+        className="w-full mt-6 py-3 px-6 rounded text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
         style={{ backgroundColor: "#2563eb" }}
       >
         {guardando
