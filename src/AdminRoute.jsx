@@ -13,7 +13,6 @@ export default function AdminRoute({ children }) {
 
     const verificarAccesoAdmin = async () => {
       if (verificandoAcceso) return;
-
       verificandoAcceso = true;
 
       try {
@@ -23,6 +22,8 @@ export default function AdminRoute({ children }) {
         } = await supabase.auth.getUser();
 
         if (errorSesion || !user) {
+          await supabase.auth.signOut();
+
           if (mounted) navigate("/", { replace: true });
           return;
         }
@@ -31,79 +32,47 @@ export default function AdminRoute({ children }) {
           .from("profiles")
           .select("rol, activo")
           .eq("id", user.id)
-          .maybeSingle();
+          .single();
 
-        const esAdmin =
-          !error &&
-          perfil?.rol?.toLowerCase() === "admin";
+        const esAdmin = perfil?.rol?.toLowerCase() === "admin";
+        const estaActivo = perfil?.activo === true;
 
-        const estaActivo = perfil?.activo !== false;
-
-        if (!esAdmin || !estaActivo) {
-          console.warn(
-            "Acceso administrativo denegado: cuenta no autorizada o suspendida."
-          );
+        if (error || !esAdmin || !estaActivo) {
+          console.warn("Acceso administrativo denegado.");
 
           await supabase.auth.signOut();
 
-          if (mounted) {
-            navigate("/", { replace: true });
-          }
-
+          if (mounted) navigate("/", { replace: true });
           return;
         }
 
-        if (mounted) {
-          setVerificando(false);
-        }
+        if (mounted) setVerificando(false);
 
       } catch (error) {
-        console.error("Error verificando acceso:", error);
+        console.error("Error verificando administrador:", error);
 
         await supabase.auth.signOut();
 
-        if (mounted) {
-          navigate("/", { replace: true });
-        }
+        if (mounted) navigate("/", { replace: true });
 
       } finally {
         verificandoAcceso = false;
       }
     };
 
-    // Verificar al entrar
     verificarAccesoAdmin();
 
-    // Volver a verificar al regresar a la pestaña
-    const verificarAlRegresar = () => {
-      if (document.visibilityState === "visible") {
-        verificarAccesoAdmin();
-      }
-    };
+    // Revisa nuevamente al regresar a la pestaña.
+    const alRecuperarVentana = () => verificarAccesoAdmin();
+    window.addEventListener("focus", alRecuperarVentana);
 
-    window.addEventListener("focus", verificarAccesoAdmin);
-    document.addEventListener(
-      "visibilitychange",
-      verificarAlRegresar
-    );
-
-    // Comprobar periódicamente si el administrador sigue activo
-    const intervalo = setInterval(
-      verificarAccesoAdmin,
-      30000
-    );
+    // Comprueba periódicamente que la cuenta siga activa.
+    const intervalo = setInterval(verificarAccesoAdmin, 30000);
 
     return () => {
       mounted = false;
+      window.removeEventListener("focus", alRecuperarVentana);
       clearInterval(intervalo);
-      window.removeEventListener(
-        "focus",
-        verificarAccesoAdmin
-      );
-      document.removeEventListener(
-        "visibilitychange",
-        verificarAlRegresar
-      );
     };
   }, [navigate]);
 
