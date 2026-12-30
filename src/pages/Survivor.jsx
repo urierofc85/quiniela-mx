@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 import { Link, useNavigate } from "react-router-dom";
@@ -29,7 +30,6 @@ export default function Survivor() {
   const [guardandoModalidad, setGuardandoModalidad] = useState(false);
   const [errorModalidad, setErrorModalidad] = useState("");
 
-  // NUEVO: histórico de temporadas anteriores
   const [mostrarHistorico, setMostrarHistorico] = useState(false);
   const [cargandoHistorico, setCargandoHistorico] = useState(false);
   const [historicoTemporadas, setHistoricoTemporadas] = useState([]);
@@ -42,8 +42,58 @@ export default function Survivor() {
   const estaEliminado = vidasPerdidas >= 3;
   const vidasRestantes = Math.max(0, 3 - vidasPerdidas);
 
-  // La ventana de eliminación solo puede estar abierta
-  // cuando realmente se han perdido las tres vidas.
+  // =====================================================
+  // ACTUALIZAR AUTOMÁTICAMENTE EL ESTADO DE LA JORNADA
+  // =====================================================
+
+  useEffect(() => {
+    if (!jornadaActiva) {
+      setJornadaCerrada(false);
+      return;
+    }
+
+    let cancelado = false;
+
+    const verificarCierre = async () => {
+      try {
+        // Si el administrador desactivó la jornada,
+        // se considera cerrada independientemente de la fecha.
+        if (jornadaActiva.activa !== true) {
+          if (!cancelado) setJornadaCerrada(true);
+          return;
+        }
+
+        if (!jornadaActiva.fecha_limite) {
+          if (!cancelado) setJornadaCerrada(false);
+          return;
+        }
+
+        const horaMexico = await obtenerHoraMexico();
+        const cerrada =
+          horaMexico >= new Date(jornadaActiva.fecha_limite);
+
+        if (!cancelado) {
+          setJornadaCerrada(cerrada);
+        }
+      } catch (error) {
+        console.error("Error al verificar cierre de jornada:", error);
+      }
+    };
+
+    verificarCierre();
+
+    const intervalo = setInterval(verificarCierre, 30000);
+
+    return () => {
+      cancelado = true;
+      clearInterval(intervalo);
+    };
+  }, [jornadaActiva]);
+
+  // =====================================================
+  // CONTROL DEL MODAL DE ELIMINACIÓN
+  // =====================================================
+
   useEffect(() => {
     if (estaEliminado) {
       setMostrarModalEliminado(true);
@@ -141,7 +191,7 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // CARGAR EXCLUSIVAMENTE DATOS DE LA TEMPORADA ACTIVA
+  // CARGAR DATOS DE LA TEMPORADA ACTIVA
   // =====================================================
 
   const cargarDatosSurvivor = async (
@@ -192,16 +242,30 @@ export default function Survivor() {
         );
       }
 
-      const jornada = jornadasActivas[0] || null;
+      // Si hay una jornada activa, se utiliza.
+      // Si no hay ninguna, mostramos la última jornada registrada
+      // para que el participante pueda consultar su estado.
+      const ultimaJornada =
+        jornadasActuales.length > 0
+          ? jornadasActuales[jornadasActuales.length - 1]
+          : null;
+
+      const jornada = jornadasActivas[0] || ultimaJornada;
 
       setJornadaActiva(jornada);
 
-      if (jornada?.fecha_limite) {
-        const horaMexico = await obtenerHoraMexico();
+      if (jornada) {
+        if (jornada.activa !== true) {
+          setJornadaCerrada(true);
+        } else if (jornada.fecha_limite) {
+          const horaMexico = await obtenerHoraMexico();
 
-        setJornadaCerrada(
-          horaMexico >= new Date(jornada.fecha_limite)
-        );
+          setJornadaCerrada(
+            horaMexico >= new Date(jornada.fecha_limite)
+          );
+        } else {
+          setJornadaCerrada(false);
+        }
       } else {
         setJornadaCerrada(false);
       }
@@ -298,7 +362,14 @@ export default function Survivor() {
 
     if (nuevaModalidad === modalidad) return;
 
-    if (!jornadaActiva?.fecha_limite) {
+    // No se permite cambiar modalidad si la jornada
+    // está cerrada o fue desactivada por el administrador.
+    if (!jornadaActiva || jornadaActiva.activa !== true || jornadaCerrada) {
+      alert("La jornada ya está cerrada. No puedes cambiar tu modalidad.");
+      return;
+    }
+
+    if (!jornadaActiva.fecha_limite) {
       alert(
         "No se encontró una jornada activa con fecha límite. Contacta al administrador."
       );
@@ -475,14 +546,19 @@ export default function Survivor() {
         const matchJornada =
           String(p.jornada_id) === String(jornada.id);
 
+        const local = (p.local || "").trim().toLowerCase();
+        const visitante = (p.visitante || "").trim().toLowerCase();
+
         const matchEquipo =
-          p.local.trim().toLowerCase() === nombreEquipo.trim().toLowerCase() ||
-          p.visitante.trim().toLowerCase() === nombreEquipo.trim().toLowerCase();
+          local === nombreEquipo.trim().toLowerCase() ||
+          visitante === nombreEquipo.trim().toLowerCase();
 
         if (nombreRival) {
+          const rivalNormalizado = nombreRival.trim().toLowerCase();
+
           const matchRival =
-            p.local.trim().toLowerCase() === nombreRival.trim().toLowerCase() ||
-            p.visitante.trim().toLowerCase() === nombreRival.trim().toLowerCase();
+            local === rivalNormalizado ||
+            visitante === rivalNormalizado;
 
           return matchJornada && matchEquipo && matchRival;
         }
@@ -563,7 +639,7 @@ export default function Survivor() {
     const procesado = jornadas.map((jornada) => {
       const esPasadaYCerrada = jornada.fecha_limite
         ? horaMexico >= new Date(jornada.fecha_limite)
-        : false;
+        : jornada.activa !== true;
 
       const seleccion = selecciones.find(
         (s) => String(s.jornada_id) === String(jornada.id)
@@ -606,14 +682,17 @@ export default function Survivor() {
         const matchJornada =
           String(p.jornada_id) === String(jornada.id);
 
+        const local = (p.local || "").trim().toLowerCase();
+        const visitante = (p.visitante || "").trim().toLowerCase();
+
         const matchEquipo =
-          p.local.trim().toLowerCase() === nombreEquipoLimpio ||
-          p.visitante.trim().toLowerCase() === nombreEquipoLimpio;
+          local === nombreEquipoLimpio ||
+          visitante === nombreEquipoLimpio;
 
         if (nombreRival) {
           const matchRival =
-            p.local.trim().toLowerCase() === nombreRival ||
-            p.visitante.trim().toLowerCase() === nombreRival;
+            local === nombreRival ||
+            visitante === nombreRival;
 
           return matchJornada && matchEquipo && matchRival;
         }
@@ -627,7 +706,7 @@ export default function Survivor() {
 
       if (partido) {
         const rival =
-          partido.local.trim().toLowerCase() === nombreEquipoLimpio
+          (partido.local || "").trim().toLowerCase() === nombreEquipoLimpio
             ? partido.visitante
             : partido.local;
 
@@ -644,7 +723,7 @@ export default function Survivor() {
           const res = partido.resultado.toUpperCase();
 
           const esLocal =
-            partido.local.trim().toLowerCase() === nombreEquipoLimpio;
+            (partido.local || "").trim().toLowerCase() === nombreEquipoLimpio;
 
           if (esLocal) {
             if (res === "L") {
@@ -694,9 +773,7 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // NUEVO: CARGAR HISTÓRICO DE TODAS LAS TEMPORADAS
-  // EXCEPTO LA TEMPORADA ACTIVA
-  // SOLO DEL USUARIO AUTENTICADO
+  // HISTÓRICO DE TODAS LAS TEMPORADAS ANTERIORES
   // =====================================================
 
   const cargarHistoricoCompleto = async () => {
@@ -718,7 +795,6 @@ export default function Survivor() {
         throw new Error("No se identificó la temporada activa.");
       }
 
-      // 1. Obtener las jornadas de todas las temporadas anteriores.
       const { data: jornadasAnteriores, error: errorJornadas } =
         await supabase
           .from("jornadas")
@@ -739,7 +815,6 @@ export default function Survivor() {
 
       const idsJornadas = jornadas.map((j) => j.id);
 
-      // 2. Consultar exclusivamente las selecciones del usuario actual.
       const { data: seleccionesUsuario, error: errorSelecciones } =
         await supabase
           .from("survivor")
@@ -753,7 +828,6 @@ export default function Survivor() {
 
       const selecciones = seleccionesUsuario || [];
 
-      // 3. Obtener partidos de las jornadas históricas.
       const { data: partidosData, error: errorPartidos } =
         await supabase
           .from("partidos")
@@ -762,7 +836,6 @@ export default function Survivor() {
 
       let partidos = partidosData || [];
 
-      // Compatibilidad si la columna pospuesto no está disponible.
       if (errorPartidos) {
         const { data: partidosAlternativos, error: errorAlternativo } =
           await supabase
@@ -780,7 +853,6 @@ export default function Survivor() {
         }));
       }
 
-      // 4. Obtener las temporadas a las que pertenecen esas jornadas.
       const idsTemporadas = [
         ...new Set(jornadas.map((j) => j.temporada_id)),
       ];
@@ -798,7 +870,6 @@ export default function Survivor() {
       const temporadas = temporadasData || [];
       const horaMexico = await obtenerHoraMexico();
 
-      // 5. Procesar cada temporada por separado.
       const temporadasProcesadas = temporadas.map((temporada) => {
         const jornadasDeTemporada = jornadas
           .filter(
@@ -816,9 +887,8 @@ export default function Survivor() {
 
           const esJornadaCerrada = jornada.fecha_limite
             ? horaMexico >= new Date(jornada.fecha_limite)
-            : false;
+            : jornada.activa !== true;
 
-          // Jornada cerrada sin selección: pierde una vida.
           if (!seleccion && esJornadaCerrada) {
             vidasTemporada++;
 
@@ -831,7 +901,6 @@ export default function Survivor() {
             };
           }
 
-          // Jornada todavía pendiente.
           if (!seleccion) {
             return {
               id: `historico-${jornada.id}`,
@@ -939,7 +1008,6 @@ export default function Survivor() {
           };
         });
 
-        // Nombre de temporada: utiliza la columna que exista.
         const nombreTemporada =
           temporada.nombre ||
           temporada.temporada ||
@@ -958,7 +1026,6 @@ export default function Survivor() {
         };
       });
 
-      // Mostrar temporadas de la más reciente a la más antigua.
       temporadasProcesadas.sort(
         (a, b) => Number(b.id) - Number(a.id)
       );
@@ -987,6 +1054,11 @@ export default function Survivor() {
       return;
     }
 
+    if (jornadaActiva.activa !== true || jornadaCerrada) {
+      alert("La jornada ya está cerrada. No puedes modificar tu selección.");
+      return;
+    }
+
     if (!["survivor", "ambas"].includes(modalidad)) {
       alert("No tienes habilitada la modalidad Survivor.");
       return;
@@ -999,10 +1071,18 @@ export default function Survivor() {
       return;
     }
 
+    if (!jornadaActiva.fecha_limite) {
+      alert("La jornada no tiene una fecha límite configurada.");
+      return;
+    }
+
     const horaMexico = await obtenerHoraMexico();
     const fechaLimite = new Date(jornadaActiva.fecha_limite);
 
-    if (horaMexico >= fechaLimite) {
+    if (
+      jornadaActiva.activa !== true ||
+      horaMexico >= fechaLimite
+    ) {
       alert("La jornada ya fue cerrada.");
       setJornadaCerrada(true);
       return;
@@ -1108,7 +1188,7 @@ export default function Survivor() {
   };
 
   // =====================================================
-  // COMPONENTE VISUAL PARA MOSTRAR UNA JORNADA
+  // FILA DE HISTORIAL
   // =====================================================
 
   const renderFilaHistorial = (item, index) => {
@@ -1246,17 +1326,25 @@ export default function Survivor() {
             Antes de comenzar, elige cómo deseas participar esta temporada.
           </p>
 
-          {!jornadaActiva && (
+          {(!jornadaActiva ||
+            jornadaActiva.activa !== true ||
+            jornadaCerrada) && (
             <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 mb-5">
-              No hay una jornada activa en esta temporada. No es posible
-              registrar tu modalidad hasta que el administrador active una
-              jornada.
+              {jornadaActiva
+                ? "La jornada está cerrada. No es posible registrar o cambiar tu modalidad."
+                : "No hay una jornada activa en esta temporada. No es posible registrar tu modalidad hasta que el administrador active una jornada."}
             </div>
           )}
 
           <div className="space-y-3">
             <button
-              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
+              disabled={
+                guardandoModalidad ||
+                !jornadaActiva ||
+                jornadaActiva.activa !== true ||
+                jornadaCerrada ||
+                !!errorModalidad
+              }
               onClick={() => cambiarModalidad("ambas")}
               className="w-full text-left border-2 border-indigo-200 hover:border-indigo-500 hover:bg-indigo-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -1269,7 +1357,13 @@ export default function Survivor() {
             </button>
 
             <button
-              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
+              disabled={
+                guardandoModalidad ||
+                !jornadaActiva ||
+                jornadaActiva.activa !== true ||
+                jornadaCerrada ||
+                !!errorModalidad
+              }
               onClick={() => cambiarModalidad("quiniela")}
               className="w-full text-left border-2 border-emerald-200 hover:border-emerald-500 hover:bg-emerald-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -1282,7 +1376,13 @@ export default function Survivor() {
             </button>
 
             <button
-              disabled={guardandoModalidad || !jornadaActiva || !!errorModalidad}
+              disabled={
+                guardandoModalidad ||
+                !jornadaActiva ||
+                jornadaActiva.activa !== true ||
+                jornadaCerrada ||
+                !!errorModalidad
+              }
               onClick={() => cambiarModalidad("survivor")}
               className="w-full text-left border-2 border-amber-200 hover:border-amber-500 hover:bg-amber-50 rounded-xl p-5 transition disabled:opacity-50"
             >
@@ -1308,6 +1408,18 @@ export default function Survivor() {
   // =====================================================
   // INTERFAZ SURVIVOR
   // =====================================================
+
+  const fechaLimiteFormateada = jornadaActiva?.fecha_limite
+    ? new Date(jornadaActiva.fecha_limite).toLocaleString("es-MX", {
+        timeZone: "America/Mexico_City",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-12">
@@ -1339,7 +1451,6 @@ export default function Survivor() {
               🏆 Ranking
             </Link>
 
-            {/* NUEVO BOTÓN HISTÓRICO */}
             <button
               onClick={abrirHistorico}
               className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition shadow-sm flex items-center gap-2"
@@ -1384,7 +1495,12 @@ export default function Survivor() {
 
               <select
                 value={modalidad}
-                disabled={guardandoModalidad || jornadaCerrada || !jornadaActiva}
+                disabled={
+                  guardandoModalidad ||
+                  jornadaCerrada ||
+                  !jornadaActiva ||
+                  jornadaActiva.activa !== true
+                }
                 onChange={(e) => cambiarModalidad(e.target.value)}
                 className="border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 font-medium disabled:bg-slate-100 disabled:cursor-not-allowed"
               >
@@ -1507,25 +1623,66 @@ export default function Survivor() {
           )}
         </div>
 
-        {/* Selección de jornada activa */}
+        {/* Jornada actual o última jornada */}
         {jornadaActiva && (
           <div
             className={`bg-white p-5 md:p-6 rounded-2xl shadow-md border-2 transition-all ${
               estaEliminado
                 ? "border-slate-200 opacity-75"
-                : "border-indigo-100"
+                : jornadaCerrada
+                  ? "border-red-200"
+                  : "border-indigo-100"
             }`}
           >
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                ⚽ {jornadaActiva.nombre}
-
-                {jornadaCerrada && (
-                  <span className="text-xs bg-red-100 text-red-700 px-2.5 py-1 rounded-full font-bold uppercase tracking-wide">
-                    Cerrada
-                  </span>
-                )}
+                ⚽ {jornadaActiva.nombre || `Jornada ${jornadaActiva.id}`}
               </h2>
+
+              <span
+                className={`text-xs px-3 py-1.5 rounded-full font-bold uppercase tracking-wide w-fit ${
+                  jornadaCerrada
+                    ? "bg-red-100 text-red-700"
+                    : "bg-emerald-100 text-emerald-700"
+                }`}
+              >
+                {jornadaCerrada ? "🔒 Jornada cerrada" : "🟢 Jornada abierta"}
+              </span>
+            </div>
+
+            {/* Información del cierre */}
+            <div
+              className={`rounded-xl p-4 mb-5 border ${
+                jornadaCerrada
+                  ? "bg-red-50 border-red-200"
+                  : "bg-emerald-50 border-emerald-200"
+              }`}
+            >
+              <p
+                className={`text-sm font-bold ${
+                  jornadaCerrada ? "text-red-800" : "text-emerald-800"
+                }`}
+              >
+                {jornadaCerrada
+                  ? "El periodo de participación de esta jornada ha terminado."
+                  : "Todavía puedes registrar o modificar tu selección."}
+              </p>
+
+              {fechaLimiteFormateada && (
+                <p
+                  className={`text-sm mt-1 ${
+                    jornadaCerrada ? "text-red-700" : "text-emerald-700"
+                  }`}
+                >
+                  Cierre de jornada: {fechaLimiteFormateada} (hora de México).
+                </p>
+              )}
+
+              {jornadaActiva.activa !== true && (
+                <p className="text-sm text-red-700 mt-1">
+                  Esta jornada fue cerrada por el administrador.
+                </p>
+              )}
             </div>
 
             {mensajeAdvertencia && !estaEliminado && (
@@ -1552,8 +1709,23 @@ export default function Survivor() {
               </div>
             ) : jornadaCerrada ? (
               <div className="text-center py-8 bg-slate-50 rounded-xl border border-slate-200 border-dashed">
-                <p className="text-slate-600 font-medium">
-                  ⏰ El tiempo para seleccionar en esta jornada ha terminado.
+                {equipoSeleccionado ? (
+                  <>
+                    <p className="text-slate-500 text-sm font-semibold mb-2">
+                      Tu selección registrada:
+                    </p>
+                    <p className="text-slate-800 text-xl font-extrabold">
+                      {equipoSeleccionado}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-slate-600 font-medium">
+                    ⏰ No tienes una selección registrada para esta jornada.
+                  </p>
+                )}
+
+                <p className="text-sm text-slate-500 mt-3">
+                  Ya no es posible registrar ni modificar selecciones.
                 </p>
               </div>
             ) : (
@@ -1657,6 +1829,7 @@ export default function Survivor() {
                     disabled={
                       !equipoSeleccionado ||
                       jornadaCerrada ||
+                      jornadaActiva.activa !== true ||
                       equiposDisponibles.length === 0
                     }
                     className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white px-8 py-3.5 rounded-xl font-bold text-lg shadow-md transition transform active:scale-95 flex items-center justify-center gap-2"
@@ -1680,7 +1853,7 @@ export default function Survivor() {
 
         {!jornadaActiva && (
           <div className="bg-white p-6 rounded-2xl border border-amber-200 text-center text-amber-800">
-            No hay una jornada activa en la temporada actual.
+            No hay jornadas registradas en la temporada actual.
           </div>
         )}
 
@@ -1703,9 +1876,7 @@ export default function Survivor() {
           )}
         </div>
 
-        {/* =================================================
-            NUEVO: MODAL HISTÓRICO DE TEMPORADAS ANTERIORES
-        ================================================== */}
+        {/* Histórico de temporadas anteriores */}
         {mostrarHistorico && (
           <div
             className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 md:p-5 z-50"
