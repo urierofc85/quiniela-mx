@@ -12,7 +12,6 @@ export default function Partidos() {
   const [ligaSeleccionada, setLigaSeleccionada] = useState("Liga MX");
 
   const [equiposDisponibles, setEquiposDisponibles] = useState([]);
-
   const [temporadaEquipos, setTemporadaEquipos] = useState(null);
 
   const [cargandoTemporadas, setCargandoTemporadas] = useState(true);
@@ -20,12 +19,13 @@ export default function Partidos() {
   const [cargandoEquipos, setCargandoEquipos] = useState(true);
   const [guardando, setGuardando] = useState(false);
 
-  const [partidos, setPartidos] = useState(
+  const crearPartidosVacios = () =>
     Array.from({ length: 9 }, () => ({
       local: "",
       visitante: "",
-    }))
-  );
+    }));
+
+  const [partidos, setPartidos] = useState(crearPartidosVacios);
 
   // =====================================================
   // CARGA INICIAL
@@ -60,7 +60,6 @@ export default function Partidos() {
       if (error) throw error;
 
       const lista = data || [];
-
       setTemporadas(lista);
 
       if (lista.length === 0) {
@@ -69,20 +68,15 @@ export default function Partidos() {
         return;
       }
 
-      // Identificar temporada activa.
       const indiceActiva = lista.findIndex(
         (temporada) => temporada.activa === true
       );
 
-      // Si no existe activa, se toma la más reciente.
       const indiceActual = indiceActiva >= 0 ? indiceActiva : 0;
-
       const temporadaActual = lista[indiceActual];
 
       setTemporadaId(String(temporadaActual.id));
 
-      // La siguiente temporada en orden descendente
-      // es la temporada anterior.
       const temporadaAnterior = lista[indiceActual + 1];
 
       if (!temporadaAnterior) {
@@ -117,7 +111,6 @@ export default function Partidos() {
     setEquiposDisponibles([]);
 
     try {
-      // Obtener las jornadas de la temporada anterior.
       const { data: jornadasData, error: errorJornadas } =
         await supabase
           .from("jornadas")
@@ -138,7 +131,6 @@ export default function Partidos() {
         (jornada) => jornada.id
       );
 
-      // Obtener partidos de esas jornadas.
       const { data: partidosData, error: errorPartidos } =
         await supabase
           .from("partidos")
@@ -165,15 +157,8 @@ export default function Partidos() {
 
       setEquiposDisponibles(listaEquipos);
 
-      console.log(
-        "Temporada utilizada para catálogo:",
-        id
-      );
-
-      console.log(
-        "Equipos obtenidos:",
-        listaEquipos
-      );
+      console.log("Temporada utilizada para catálogo:", id);
+      console.log("Equipos obtenidos:", listaEquipos);
 
     } catch (error) {
       console.error(
@@ -193,20 +178,14 @@ export default function Partidos() {
   };
 
   // =====================================================
-  // CARGAR JORNADAS DE LA TEMPORADA SELECCIONADA
+  // CARGAR JORNADAS
   // =====================================================
 
   const cargarJornadasTemporada = async (id) => {
     setCargandoJornadas(true);
     setJornadas([]);
     setJornadaId("");
-
-    setPartidos(
-      Array.from({ length: 9 }, () => ({
-        local: "",
-        visitante: "",
-      }))
-    );
+    setPartidos(crearPartidosVacios());
 
     try {
       const { data, error } = await supabase
@@ -250,6 +229,60 @@ export default function Partidos() {
           : partido
       )
     );
+  };
+
+  // =====================================================
+  // EQUIPOS YA UTILIZADOS
+  // =====================================================
+
+  const obtenerEquiposUtilizados = (indexActual, campoActual) => {
+    const utilizados = new Set();
+
+    partidos.forEach((partido, index) => {
+      if (index === indexActual) {
+        return;
+      }
+
+      if (partido.local) {
+        utilizados.add(partido.local.toLowerCase());
+      }
+
+      if (partido.visitante) {
+        utilizados.add(partido.visitante.toLowerCase());
+      }
+    });
+
+    return utilizados;
+  };
+
+  // =====================================================
+  // OPCIONES DISPONIBLES PARA CADA SELECTOR
+  // =====================================================
+
+  const obtenerOpcionesEquipos = (index, campo) => {
+    const partidoActual = partidos[index];
+
+    const equipoContrario =
+      campo === "local"
+        ? partidoActual.visitante
+        : partidoActual.local;
+
+    const utilizados = obtenerEquiposUtilizados(index, campo);
+
+    return equiposDisponibles.filter((equipo) => {
+      const nombre = equipo.toLowerCase();
+
+      if (equipoContrario &&
+          nombre === equipoContrario.toLowerCase()) {
+        return false;
+      }
+
+      if (utilizados.has(nombre)) {
+        return false;
+      }
+
+      return true;
+    });
   };
 
   // =====================================================
@@ -309,7 +342,6 @@ export default function Partidos() {
       return;
     }
 
-    // Validar que no juegue un equipo contra sí mismo.
     const partidoInvalido = registros.find(
       (partido) =>
         partido.local.toLowerCase() ===
@@ -321,7 +353,6 @@ export default function Partidos() {
       return;
     }
 
-    // Evitar que un equipo aparezca en dos partidos.
     const equiposUtilizados = new Set();
 
     for (const partido of registros) {
@@ -355,12 +386,7 @@ export default function Partidos() {
         `Se guardaron ${registros.length} partidos correctamente.`
       );
 
-      setPartidos(
-        Array.from({ length: 9 }, () => ({
-          local: "",
-          visitante: "",
-        }))
-      );
+      setPartidos(crearPartidosVacios());
 
     } catch (error) {
       console.error("Error al guardar partidos:", error);
@@ -405,7 +431,6 @@ export default function Partidos() {
       {/* FILTROS */}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-
         <div>
           <label className="block text-sm font-semibold mb-2 text-gray-700">
             1. Liga:
@@ -543,80 +568,104 @@ export default function Partidos() {
       {/* FORMULARIO DE PARTIDOS */}
 
       <div className="flex flex-col gap-3">
-        {partidos.map((partido, index) => (
-          <div
-            key={index}
-            className="grid grid-cols-2 gap-3 p-3 rounded border bg-gray-50"
-          >
-            <div>
-              <label className="text-xs font-semibold block mb-1 text-gray-600">
-                Partido {index + 1} - Local
-              </label>
+        {partidos.map((partido, index) => {
+          const opcionesLocal = obtenerOpcionesEquipos(
+            index,
+            "local"
+          );
 
-              <select
-                className="w-full p-2 border rounded bg-white"
-                value={partido.local}
-                onChange={(e) =>
-                  actualizarPartido(
-                    index,
-                    "local",
-                    e.target.value
-                  )
-                }
-                disabled={
-                  cargandoEquipos ||
-                  equiposDisponibles.length === 0
-                }
-              >
-                <option value="">-- Local --</option>
+          const opcionesVisitante = obtenerOpcionesEquipos(
+            index,
+            "visitante"
+          );
 
-                {equiposDisponibles.map((equipo) => (
-                  <option
-                    key={`local-${equipo}`}
-                    value={equipo}
-                    disabled={equipo === partido.visitante}
-                  >
-                    {equipo}
-                  </option>
-                ))}
-              </select>
+          return (
+            <div
+              key={index}
+              className="grid grid-cols-2 gap-3 p-3 rounded border bg-gray-50"
+            >
+              <div>
+                <label className="text-xs font-semibold block mb-1 text-gray-600">
+                  Partido {index + 1} - Local
+                </label>
+
+                <select
+                  className="w-full p-2 border rounded bg-white"
+                  value={partido.local}
+                  onChange={(e) =>
+                    actualizarPartido(
+                      index,
+                      "local",
+                      e.target.value
+                    )
+                  }
+                  disabled={
+                    cargandoEquipos ||
+                    equiposDisponibles.length === 0
+                  }
+                >
+                  <option value="">-- Local --</option>
+
+                  {partido.local &&
+                    !opcionesLocal.includes(partido.local) && (
+                      <option value={partido.local}>
+                        {partido.local}
+                      </option>
+                    )}
+
+                  {opcionesLocal.map((equipo) => (
+                    <option
+                      key={`local-${equipo}`}
+                      value={equipo}
+                    >
+                      {equipo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold block mb-1 text-gray-600">
+                  Partido {index + 1} - Visitante
+                </label>
+
+                <select
+                  className="w-full p-2 border rounded bg-white"
+                  value={partido.visitante}
+                  onChange={(e) =>
+                    actualizarPartido(
+                      index,
+                      "visitante",
+                      e.target.value
+                    )
+                  }
+                  disabled={
+                    cargandoEquipos ||
+                    equiposDisponibles.length === 0
+                  }
+                >
+                  <option value="">-- Visitante --</option>
+
+                  {partido.visitante &&
+                    !opcionesVisitante.includes(partido.visitante) && (
+                      <option value={partido.visitante}>
+                        {partido.visitante}
+                      </option>
+                    )}
+
+                  {opcionesVisitante.map((equipo) => (
+                    <option
+                      key={`visitante-${equipo}`}
+                      value={equipo}
+                    >
+                      {equipo}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1 text-gray-600">
-                Partido {index + 1} - Visitante
-              </label>
-
-              <select
-                className="w-full p-2 border rounded bg-white"
-                value={partido.visitante}
-                onChange={(e) =>
-                  actualizarPartido(
-                    index,
-                    "visitante",
-                    e.target.value
-                  )
-                }
-                disabled={
-                  cargandoEquipos ||
-                  equiposDisponibles.length === 0
-                }
-              >
-                <option value="">-- Visitante --</option>
-
-                {equiposDisponibles.map((equipo) => (
-                  <option
-                    key={`visitante-${equipo}`}
-                    value={equipo}
-                    disabled={equipo === partido.local}
-                  >
-                    {equipo}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* BOTÓN GUARDAR */}
