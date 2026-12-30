@@ -26,6 +26,8 @@ export default function Participantes() {
         { count: "exact" }
       )
       .order("nombre_usuario", { ascending: true });
+    console.log("PARTICIPANTES RECIBIDOS:", data);
+    console.log("ERROR DE CONSULTA:", error);
 
     if (error) {
       console.error(error);
