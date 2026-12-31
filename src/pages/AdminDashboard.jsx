@@ -82,7 +82,7 @@ export default function AdminDashboard() {
   };
 
   //---------------------------------------
-  // CARGA DEL DASHBOARD CON PAGINACIÓN AUTOMÁTICA
+  // CARGA DEL DASHBOARD: TEMPORADA Y PARTICIPANTES CONFIRMADOS
   //---------------------------------------
   const cargarDashboard = async () => {
     setCargando(true);
@@ -92,45 +92,63 @@ export default function AdminDashboard() {
       const ahora = await obtenerHoraMexico();
 
       const fetchAllRows = async (tableName, columns) => {
-        let allData = [];
+        const allData = [];
         let from = 0;
-        let to = 999;
-        let hasMore = true;
+        const pageSize = 1000;
 
-        while (hasMore) {
+        while (true) {
           const { data, error } = await supabase
             .from(tableName)
             .select(columns)
             .order("id", { ascending: false })
-            .range(from, to);
+            .range(from, from + pageSize - 1);
 
-          if (error) {
-            console.error(`Error fetching ${tableName}:`, error);
-            break;
-          }
-
-          if (!data || data.length === 0) {
-            hasMore = false;
-          } else {
-            allData = [...allData, ...data];
-            if (data.length < 1000) {
-              hasMore = false;
-            } else {
-              from += 1000;
-              to += 1000;
-            }
-          }
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          allData.push(...data);
+          if (data.length < pageSize) break;
+          from += pageSize;
         }
         return allData;
       };
 
-      const [jornadasRes, jornadaActivaRes, participantesRes, perfilesRes, temporadasRes] = await Promise.all([
-        supabase.from("jornadas").select("id, nombre, activa, fecha_limite, temporada_id").order("id", { ascending: true }),
-        supabase.from("jornadas").select("id, nombre").eq("activa", true).single(),
-        supabase.from("profiles").select("*", { count: "exact", head: true }),
-        supabase.from("profiles").select("id, nombre, nombre_usuario, email, rol, solo_survivor"),
-        supabase.from("temporadas").select("id, nombre, activa, fecha_inicio").order("id", { ascending: false })
+      const [jornadasRes, perfilesRes, temporadasRes] = await Promise.all([
+        supabase.from("jornadas")
+          .select("id, nombre, activa, fecha_limite, temporada_id")
+          .order("id", { ascending: true }),
+        supabase.from("profiles")
+          .select("id, nombre, nombre_usuario, email, rol, solo_survivor"),
+        supabase.from("temporadas")
+          .select("id, nombre, activa, fecha_inicio")
+          .order("id", { ascending: false })
       ]);
+
+      if (jornadasRes.error) throw jornadasRes.error;
+      if (perfilesRes.error) throw perfilesRes.error;
+      if (temporadasRes.error) throw temporadasRes.error;
+
+      const jornadasData = jornadasRes.data || [];
+      const perfilesData = perfilesRes.data || [];
+      const temporadasData = temporadasRes.data || [];
+      const temporadaActiva = temporadasData.find(t => t.activa === true) || null;
+
+      let participacionesTemporada = [];
+      let jornadasTemporadaActiva = [];
+      let jornadaActivaData = null;
+
+      if (temporadaActiva) {
+        const { data: participaciones, error: errorParticipaciones } = await supabase
+          .from("participacion_temporada")
+          .select("usuario_id, modalidad, created_at")
+          .eq("temporada_id", temporadaActiva.id);
+
+        if (errorParticipaciones) throw errorParticipaciones;
+        participacionesTemporada = participaciones || [];
+        jornadasTemporadaActiva = jornadasData.filter(
+          j => String(j.temporada_id) === String(temporadaActiva.id)
+        );
+        jornadaActivaData = jornadasTemporadaActiva.find(j => j.activa === true) || null;
+      }
 
       const [todasQuinielas, todosSurvivor, todosPartidos] = await Promise.all([
         fetchAllRows("quinielas", "jornada_id, usuario_id, partido_id, pronostico"),
@@ -138,18 +156,20 @@ export default function AdminDashboard() {
         fetchAllRows("partidos", "id, jornada_id, local, visitante, resultado, pospuesto")
       ]);
 
-      const jornadasData = jornadasRes.data || [];
-      const jornadaActivaData = jornadaActivaRes.data;
-      const perfilesData = perfilesRes.data || [];
-
       setJornadas(jornadasData);
-      setTemporadas(temporadasRes.data || []);
-      setJornadaActiva(jornadaActivaData);
-      setParticipantes(participantesRes.count || 0);
+      setTemporadas(temporadasData);
+      setJornadaActiva(jornadaActivaData ? { id: jornadaActivaData.id, nombre: jornadaActivaData.nombre } : null);
+      setParticipantes(participacionesTemporada.filter(p => {
+        const perfil = perfilesData.find(u => u.id === p.usuario_id);
+        return perfil && !esAdmin(perfil);
+      }).length);
       if (jornadaActivaData) setJornadaSeleccionada(jornadaActivaData.id);
+      else setJornadaSeleccionada("");
 
       const resultados = procesarTodosLosDatos(
         jornadasData,
+        jornadasTemporadaActiva,
+        participacionesTemporada,
         perfilesData,
         todasQuinielas,
         todosSurvivor,
@@ -165,21 +185,22 @@ export default function AdminDashboard() {
       setAusentesSurvivor(resultados.ausentesSurvivor);
       setQuinielasActivas(resultados.quinielasActivas);
 
-      const t1 = performance.now();
-      console.log(`⚡ Dashboard cargado en ${Math.round(t1 - t0)}ms`);
-
+      console.log(`⚡ Dashboard cargado en ${Math.round(performance.now() - t0)}ms`);
     } catch (error) {
       console.error("Error cargando dashboard:", error);
+      alert("No se pudo cargar el Dashboard: " + (error.message || "Error desconocido"));
     } finally {
       setCargando(false);
     }
   };
 
   //---------------------------------------
-  // PROCESAMIENTO DE DATOS (CON LÓGICA DE INFRACCIÓN DE ADMINSURVIVOR)
+  // PROCESAMIENTO: RANKING HISTÓRICO + PARTICIPACIÓN DE TEMPORADA ACTIVA
   //---------------------------------------
   const procesarTodosLosDatos = (
-    jornadasData,
+    todasJornadas,
+    jornadasTemporadaActiva,
+    participacionesTemporada,
     perfilesData,
     todasQuinielas,
     todosSurvivor,
@@ -187,26 +208,25 @@ export default function AdminDashboard() {
     ahora,
     idJornadaActiva
   ) => {
-    const jornadasSecuenciales = jornadasData.map((jornada, index) => ({
+    const jornadasSecuenciales = (todasJornadas || []).map((jornada, index) => ({
       idSupabase: jornada.id,
       numero: index + 1,
       nombre: `J${index + 1}`
     }));
 
-    const usuariosConPicksSurvivor = new Set(
-      (todosSurvivor || []).map(s => s.usuario_id)
-    );
-
-    const usuariosQueJueganSurvivor = new Set(
-      perfilesData
-        .filter(p => p.solo_survivor === true || usuariosConPicksSurvivor.has(p.id))
+    // Se conserva el ranking histórico: usa el historial completo, sin mezclarlo
+    // con el filtro de inscripción de la temporada activa.
+    const usuariosConPicksSurvivorHistorico = new Set((todosSurvivor || []).map(s => s.usuario_id));
+    const usuariosQueJueganSurvivorHistorico = new Set(
+      (perfilesData || [])
+        .filter(p => p.solo_survivor === true || usuariosConPicksSurvivorHistorico.has(p.id))
         .map(p => p.id)
     );
 
-    const acumulado = {};
-    perfilesData.forEach(usuario => {
+    const acumuladoHistorico = {};
+    (perfilesData || []).forEach(usuario => {
       if (esAdmin(usuario)) return;
-      acumulado[usuario.id] = {
+      acumuladoHistorico[usuario.id] = {
         usuario_id: usuario.id,
         nombre: usuario.nombre_usuario || usuario.nombre || "Sin nombre",
         totalAciertos: 0,
@@ -217,113 +237,77 @@ export default function AdminDashboard() {
         soloSurvivor: usuario.solo_survivor === true
       };
       jornadasSecuenciales.forEach(j => {
-        acumulado[usuario.id].aciertosPorJornada[j.numero] = 0;
+        acumuladoHistorico[usuario.id].aciertosPorJornada[j.numero] = 0;
       });
     });
 
-    // 🚨 NUEVO: Lógica de detección de infracciones (idéntica a AdminSurvivor)
-    const seleccionesPorUsuarioYEquipo = {};
-    todosSurvivor.forEach(s => {
+    const seleccionesHistoricasPorUsuarioEquipo = {};
+    (todosSurvivor || []).forEach(s => {
       if (!s.equipo || !String(s.equipo).trim()) return;
-      if (!seleccionesPorUsuarioYEquipo[s.usuario_id]) seleccionesPorUsuarioYEquipo[s.usuario_id] = {};
-      const baseTeam = s.equipo.split(' (vs ')[0].trim().toLowerCase();
-      if (!seleccionesPorUsuarioYEquipo[s.usuario_id][baseTeam]) seleccionesPorUsuarioYEquipo[s.usuario_id][baseTeam] = [];
-      seleccionesPorUsuarioYEquipo[s.usuario_id][baseTeam].push(s);
+      if (!seleccionesHistoricasPorUsuarioEquipo[s.usuario_id]) seleccionesHistoricasPorUsuarioEquipo[s.usuario_id] = {};
+      const baseTeam = String(s.equipo).split(" (vs ")[0].trim().toLowerCase();
+      if (!seleccionesHistoricasPorUsuarioEquipo[s.usuario_id][baseTeam]) seleccionesHistoricasPorUsuarioEquipo[s.usuario_id][baseTeam] = [];
+      seleccionesHistoricasPorUsuarioEquipo[s.usuario_id][baseTeam].push(s);
     });
 
-    const seleccionesInfraccion = new Set();
-    Object.keys(seleccionesPorUsuarioYEquipo).forEach(userId => {
-      Object.keys(seleccionesPorUsuarioYEquipo[userId]).forEach(team => {
-        const selecciones = seleccionesPorUsuarioYEquipo[userId][team].sort((a, b) => Number(a.jornada_id) - Number(b.jornada_id));
+    const infraccionesHistoricas = new Set();
+    Object.keys(seleccionesHistoricasPorUsuarioEquipo).forEach(userId => {
+      Object.keys(seleccionesHistoricasPorUsuarioEquipo[userId]).forEach(team => {
+        const selecciones = seleccionesHistoricasPorUsuarioEquipo[userId][team]
+          .sort((a, b) => Number(a.jornada_id) - Number(b.jornada_id));
         for (let i = 3; i < selecciones.length; i++) {
-          seleccionesInfraccion.add(`${userId}_${selecciones[i].jornada_id}`);
+          infraccionesHistoricas.add(`${userId}_${selecciones[i].jornada_id}`);
         }
       });
     });
 
-    const quinielasPorJornadaCount = {};
-    const survivorPorJornadaCount = {};
+    (todasJornadas || []).forEach(jornada => {
+      const secNum = jornadasSecuenciales.find(j => String(j.idSupabase) === String(jornada.id))?.numero;
+      const cerrada = (jornada.fecha_limite && ahora > new Date(jornada.fecha_limite)) || jornada.activa === false;
+      const partidos = (todosPartidos || []).filter(p => String(p.jornada_id) === String(jornada.id) && !p.pospuesto);
+      const quinielas = (todasQuinielas || []).filter(q => String(q.jornada_id) === String(jornada.id));
+      const survivor = (todosSurvivor || []).filter(s => String(s.jornada_id) === String(jornada.id));
 
-    jornadasData.forEach(jornada => {
-      const jornadaId = jornada.id;
-      const secNum = jornadasSecuenciales.find(j => j.idSupabase === jornadaId)?.numero;
-      
-      const cerradaPorTiempo = jornada.fecha_limite && ahora > new Date(jornada.fecha_limite);
-      const cerradaManualmente = jornada.activa === false;
-      const esPasadaYCerrada = cerradaPorTiempo || cerradaManualmente;
-
-      quinielasPorJornadaCount[jornadaId] = new Set();
-      survivorPorJornadaCount[jornadaId] = new Set();
-
-      const partidosDeJornada = todosPartidos.filter(p => String(p.jornada_id) === String(jornadaId) && !p.pospuesto);
-      const quinielasDeJornada = todasQuinielas.filter(q => String(q.jornada_id) === String(jornadaId));
-      const survivorDeJornada = todosSurvivor.filter(s => String(s.jornada_id) === String(jornadaId));
-
-      perfilesData.forEach(usuario => {
+      (perfilesData || []).forEach(usuario => {
         if (esAdmin(usuario)) return;
-        const reg = acumulado[usuario.id];
+        const reg = acumuladoHistorico[usuario.id];
         if (!reg) return;
 
-        const esJugadorSurvivor = usuariosQueJueganSurvivor.has(usuario.id);
-
-        if (esJugadorSurvivor) {
-          const seleccionSurvivor = survivorDeJornada.find(s => s.usuario_id === usuario.id);
-          
-          if (seleccionSurvivor && seleccionSurvivor.equipo && String(seleccionSurvivor.equipo).trim() !== "") {
+        if (usuariosQueJueganSurvivorHistorico.has(usuario.id)) {
+          const seleccion = survivor.find(s => s.usuario_id === usuario.id);
+          if (seleccion?.equipo && String(seleccion.equipo).trim()) {
             reg.survivorEnviados++;
-            survivorPorJornadaCount[jornadaId].add(usuario.id);
-            
-            if (esPasadaYCerrada) {
-              const partes = seleccionSurvivor.equipo.split(' (vs ');
-              const nombreEquipoBase = partes[0].trim().toLowerCase();
-              const nombreRivalBase = partes.length > 1 ? partes[1].replace(')', '').trim().toLowerCase() : null;
-
-              const partido = partidosDeJornada.find((p) => {
-                const localLimpio = p.local.trim().toLowerCase();
-                const visitaLimpio = p.visitante.trim().toLowerCase();
-                const esEquipoLocal = localLimpio === nombreEquipoBase;
-                const esEquipoVisita = visitaLimpio === nombreEquipoBase;
-                if (!esEquipoLocal && !esEquipoVisita) return false;
-                if (nombreRivalBase) {
-                  return (esEquipoLocal && visitaLimpio === nombreRivalBase) || (esEquipoVisita && localLimpio === nombreRivalBase);
-                }
-                return true;
+            if (cerrada) {
+              const partes = String(seleccion.equipo).split(" (vs ");
+              const equipo = partes[0].trim().toLowerCase();
+              const rival = partes.length > 1 ? partes[1].replace(")", "").trim().toLowerCase() : null;
+              const partido = partidos.find(p => {
+                const local = String(p.local || "").trim().toLowerCase();
+                const visita = String(p.visitante || "").trim().toLowerCase();
+                const esLocal = local === equipo;
+                const esVisita = visita === equipo;
+                if (!esLocal && !esVisita) return false;
+                return !rival || (esLocal && visita === rival) || (esVisita && local === rival);
               });
-
-              if (partido && partido.resultado) {
-                let perdio = false;
-                
-                // 🚨 AQUÍ SE APLICA LA INFRACCIÓN: Si usó el equipo más de 2 veces, pierde automáticamente
-                const esInfraccion = seleccionesInfraccion.has(`${usuario.id}_${jornadaId}`);
-                
-                if (esInfraccion) {
-                  perdio = true;
-                } else {
-                  const esLocal = partido.local.trim().toLowerCase() === nombreEquipoBase;
-                  if (esLocal) {
-                    if (partido.resultado === "V") perdio = true;
-                  } else {
-                    if (partido.resultado === "L") perdio = true;
-                  }
-                }
-                
+              if (partido?.resultado) {
+                const esLocal = String(partido.local || "").trim().toLowerCase() === equipo;
+                const perdio = infraccionesHistoricas.has(`${usuario.id}_${jornada.id}`) ||
+                  (esLocal ? partido.resultado === "V" : partido.resultado === "L");
                 if (perdio && reg.vidas < 3) reg.vidas++;
               }
             }
-          } else if (esPasadaYCerrada && reg.vidas < 3) {
+          } else if (cerrada && reg.vidas < 3) {
             reg.vidas++;
           }
         }
 
         if (reg.soloSurvivor) return;
-
-        const quinielasUsuario = quinielasDeJornada.filter(q => q.usuario_id === usuario.id);
-        if (quinielasUsuario.length > 0) {
+        const quinielasUsuario = quinielas.filter(q => q.usuario_id === usuario.id);
+        if (quinielasUsuario.length) {
           reg.quinielasEnviadas++;
-          quinielasPorJornadaCount[jornadaId].add(usuario.id);
           quinielasUsuario.forEach(q => {
-            const partido = partidosDeJornada.find(p => String(p.id) === String(q.partido_id));
-            if (partido && partido.resultado && q.pronostico === partido.resultado) {
+            const partido = partidos.find(p => String(p.id) === String(q.partido_id));
+            if (partido?.resultado && q.pronostico === partido.resultado) {
               if (secNum) reg.aciertosPorJornada[secNum] = (reg.aciertosPorJornada[secNum] || 0) + 1;
               reg.totalAciertos++;
             }
@@ -332,15 +316,7 @@ export default function AdminDashboard() {
       });
     });
 
-    console.log("\n📊 RESUMEN DE VIDAS PERDIDAS:");
-    Object.values(acumulado).forEach(reg => {
-      if (reg.vidas > 0) {
-        console.log(`  ${reg.nombre}: ${reg.vidas} vidas perdidas`);
-      }
-    });
-    console.log("=== FIN RESUMEN ===\n");
-
-    const rankingQuinielas = Object.values(acumulado)
+    const rankingQuinielas = Object.values(acumuladoHistorico)
       .filter(u => !u.soloSurvivor)
       .sort((a, b) => {
         if (b.totalAciertos !== a.totalAciertos) return b.totalAciertos - a.totalAciertos;
@@ -348,12 +324,33 @@ export default function AdminDashboard() {
         return a.nombre.localeCompare(b.nombre);
       });
 
-    const datosGrafica = jornadasData.map(jornada => {
-      const secNum = jornadasSecuenciales.find(j => j.idSupabase === jornada.id)?.numero;
+    // Inscripciones confirmadas únicamente de la temporada activa.
+    const perfilPorId = new Map((perfilesData || []).map(p => [String(p.id), p]));
+    const participantes = (participacionesTemporada || [])
+      .map(p => ({
+        ...p,
+        perfil: perfilPorId.get(String(p.usuario_id)),
+        createdMs: p.created_at ? new Date(p.created_at).getTime() : 0
+      }))
+      .filter(p => p.perfil && !esAdmin(p.perfil));
+
+    const participantesQuiniela = participantes.filter(p => p.modalidad === "ambas" || p.modalidad === "quiniela");
+    const participantesSurvivor = participantes.filter(p => p.modalidad === "ambas" || p.modalidad === "survivor");
+    const idsQuiniela = new Set(participantesQuiniela.map(p => String(p.usuario_id)));
+    const idsSurvivor = new Set(participantesSurvivor.map(p => String(p.usuario_id)));
+
+    const jornadasTemporada = [...(jornadasTemporadaActiva || [])].sort((a, b) => Number(a.id) - Number(b.id));
+    const datosGrafica = jornadasTemporada.map(jornada => {
+      const quinielasSet = new Set((todasQuinielas || [])
+        .filter(q => String(q.jornada_id) === String(jornada.id) && idsQuiniela.has(String(q.usuario_id)))
+        .map(q => String(q.usuario_id)));
+      const survivorSet = new Set((todosSurvivor || [])
+        .filter(s => String(s.jornada_id) === String(jornada.id) && idsSurvivor.has(String(s.usuario_id)) && s.equipo && String(s.equipo).trim())
+        .map(s => String(s.usuario_id)));
       return {
-        nombre: jornada.nombre || `J${secNum || jornada.id}`,
-        quinielas: quinielasPorJornadaCount[jornada.id]?.size || 0,
-        survivor: survivorPorJornadaCount[jornada.id]?.size || 0
+        nombre: jornada.nombre || `J${jornada.id}`,
+        quinielas: quinielasSet.size,
+        survivor: survivorSet.size
       };
     });
 
@@ -362,65 +359,115 @@ export default function AdminDashboard() {
     let quinielasActivas = 0;
 
     if (idJornadaActiva) {
-      const jornadaActivaSecNum = jornadasSecuenciales.find(j => j.idSupabase === idJornadaActiva)?.numero;
-      const jornadasHastaActiva = jornadaActivaSecNum || 0;
-      
-      const quinielasDeJornadaActiva = todasQuinielas.filter(q => String(q.jornada_id) === String(idJornadaActiva));
-      const quinielasActivaSet = new Set(quinielasDeJornadaActiva.map(q => q.usuario_id));
-      
-      const survivorDeJornadaActiva = todosSurvivor.filter(s => String(s.jornada_id) === String(idJornadaActiva));
-      const survivorActivaSet = new Set(survivorDeJornadaActiva.filter(s => s.equipo && String(s.equipo).trim() !== "").map(s => s.usuario_id));
-      
-      quinielasActivas = quinielasActivaSet.size;
+      const jornadaActual = jornadasTemporada.find(j => String(j.id) === String(idJornadaActiva));
+      const quinielasActuales = (todasQuinielas || []).filter(q => String(q.jornada_id) === String(idJornadaActiva));
+      const quinielaActualSet = new Set(quinielasActuales.map(q => String(q.usuario_id)));
+      const survivorActualSet = new Set((todosSurvivor || [])
+        .filter(s => String(s.jornada_id) === String(idJornadaActiva) && s.equipo && String(s.equipo).trim())
+        .map(s => String(s.usuario_id)));
 
-      ausentesQuiniela = perfilesData
-        .filter(p => {
-          if (esAdmin(p)) return false;
-          if (p.solo_survivor === true) return false;
-          const reg = acumulado[p.id];
-          if (!reg) return false;
-          return !quinielasActivaSet.has(p.id);
-        })
+      quinielasActivas = [...quinielaActualSet].filter(id => idsQuiniela.has(id)).length;
+
+      // Faltantes de Quiniela: solo confirmados en esta temporada y habilitados
+      // para Quiniela. Las jornadas anteriores a su inscripción no cuentan.
+      ausentesQuiniela = participantesQuiniela
+        .filter(p => !quinielaActualSet.has(String(p.usuario_id)))
         .map(p => {
-          const reg = acumulado[p.id];
-          let motivo = "Falta en jornada actual";
-          let tipo = "normal";
-          
-          const jornadasFaltadas = jornadasHastaActiva - reg.quinielasEnviadas;
-          if (jornadasFaltadas > 1) {
-            motivo = `Inactivo (faltó ${jornadasFaltadas} jornadas)`;
-            tipo = "inactivo";
-          }
-          return { ...p, motivo, tipo };
+          const perfil = p.perfil;
+          const jornadasElegiblesCerradas = jornadasTemporada.filter(j => {
+            const limite = j.fecha_limite ? new Date(j.fecha_limite).getTime() : 0;
+            const cerrada = (limite && ahora > limite) || j.activa === false;
+            return cerrada && (!p.createdMs || !limite || limite >= p.createdMs);
+          });
+          const enviadas = new Set((todasQuinielas || [])
+            .filter(q => String(q.usuario_id) === String(p.usuario_id) && jornadasTemporada.some(j => String(j.id) === String(q.jornada_id)))
+            .map(q => String(q.jornada_id)));
+          const faltas = Math.max(0, jornadasElegiblesCerradas.filter(j => !enviadas.has(String(j.id))).length);
+          return {
+            ...perfil,
+            motivo: faltas > 1 ? `Inactivo (faltó ${faltas} jornadas)` : "Falta en jornada actual",
+            tipo: faltas > 1 ? "inactivo" : "normal"
+          };
         });
 
-      ausentesSurvivor = perfilesData
-        .filter(p => {
-          if (esAdmin(p)) return false;
-          if (!usuariosQueJueganSurvivor.has(p.id)) return false;
-          if (survivorActivaSet.has(p.id)) return false;
-          
-          const reg = acumulado[p.id];
-          if (reg && reg.vidas >= 3) return false; 
-          
-          return true;
-        })
-        .map(p => {
-          const reg = acumulado[p.id];
-          let motivo = "Falta en jornada actual";
-          let tipo = "normal";
-          
-          if (reg && reg.vidas > 0) {
-            if (reg.vidas === 2) {
-               tipo = "eliminado";
-               motivo = `⚠️ ¡AL BORDE! (Lleva ${reg.vidas} vidas perdidas)`;
-            } else {
-               motivo = `Falta en jornada actual (Lleva ${reg.vidas} vida(s) perdida(s))`;
+      // Calcular vidas de Survivor desde cero para la temporada activa. No se
+      // penalizan jornadas cerradas antes de que el usuario confirmara.
+      const vidasPorUsuario = new Map(participantesSurvivor.map(p => [String(p.usuario_id), 0]));
+      const seleccionesTemporada = (todosSurvivor || []).filter(s =>
+        idsSurvivor.has(String(s.usuario_id)) && jornadasTemporada.some(j => String(j.id) === String(s.jornada_id))
+      );
+
+      const infraccionesTemporada = new Set();
+      const seleccionesPorUsuarioEquipo = {};
+      seleccionesTemporada.forEach(s => {
+        if (!s.equipo || !String(s.equipo).trim()) return;
+        const participacion = participantesSurvivor.find(p => String(p.usuario_id) === String(s.usuario_id));
+        const jornada = jornadasTemporada.find(j => String(j.id) === String(s.jornada_id));
+        const limite = jornada?.fecha_limite ? new Date(jornada.fecha_limite).getTime() : 0;
+        if (participacion?.createdMs && limite && limite < participacion.createdMs) return;
+        const equipo = String(s.equipo).split(" (vs ")[0].trim().toLowerCase();
+        const key = `${s.usuario_id}_${equipo}`;
+        if (!seleccionesPorUsuarioEquipo[key]) seleccionesPorUsuarioEquipo[key] = [];
+        seleccionesPorUsuarioEquipo[key].push(s);
+      });
+      Object.values(seleccionesPorUsuarioEquipo).forEach(selecciones => {
+        selecciones.sort((a, b) => Number(a.jornada_id) - Number(b.jornada_id));
+        for (let i = 3; i < selecciones.length; i++) {
+          infraccionesTemporada.add(`${selecciones[i].usuario_id}_${selecciones[i].jornada_id}`);
+        }
+      });
+
+      jornadasTemporada.forEach(jornada => {
+        const limite = jornada.fecha_limite ? new Date(jornada.fecha_limite).getTime() : 0;
+        const cerrada = (limite && ahora > limite) || jornada.activa === false;
+        if (!cerrada) return;
+
+        const partidos = (todosPartidos || []).filter(p => String(p.jornada_id) === String(jornada.id) && !p.pospuesto);
+        participantesSurvivor.forEach(p => {
+          if (p.createdMs && limite && limite < p.createdMs) return;
+          const userId = String(p.usuario_id);
+          const seleccion = seleccionesTemporada.find(s => String(s.usuario_id) === userId && String(s.jornada_id) === String(jornada.id));
+          let perdio = false;
+          if (!seleccion?.equipo || !String(seleccion.equipo).trim()) {
+            perdio = true;
+          } else {
+            const partes = String(seleccion.equipo).split(" (vs ");
+            const equipo = partes[0].trim().toLowerCase();
+            const rival = partes.length > 1 ? partes[1].replace(")", "").trim().toLowerCase() : null;
+            const partido = partidos.find(part => {
+              const local = String(part.local || "").trim().toLowerCase();
+              const visita = String(part.visitante || "").trim().toLowerCase();
+              const esLocal = local === equipo;
+              const esVisita = visita === equipo;
+              if (!esLocal && !esVisita) return false;
+              return !rival || (esLocal && visita === rival) || (esVisita && local === rival);
+            });
+            if (partido?.resultado) {
+              const esLocal = String(partido.local || "").trim().toLowerCase() === equipo;
+              perdio = infraccionesTemporada.has(`${userId}_${jornada.id}`) ||
+                (esLocal ? partido.resultado === "V" : partido.resultado === "L");
             }
           }
-          
-          return { ...p, motivo, tipo };
+          if (perdio) vidasPorUsuario.set(userId, Math.min(3, (vidasPorUsuario.get(userId) || 0) + 1));
         });
+      });
+
+      ausentesSurvivor = participantesSurvivor
+        .filter(p => !survivorActualSet.has(String(p.usuario_id)))
+        .map(p => {
+          const vidas = vidasPorUsuario.get(String(p.usuario_id)) || 0;
+          if (vidas >= 3) return null;
+          let motivo = "Falta en jornada actual";
+          let tipo = "normal";
+          if (vidas === 2) {
+            tipo = "eliminado";
+            motivo = "⚠️ ¡AL BORDE! (Lleva 2 vidas perdidas)";
+          } else if (vidas > 0) {
+            motivo = `Falta en jornada actual (Lleva ${vidas} vida(s) perdida(s))`;
+          }
+          return { ...p.perfil, motivo, tipo };
+        })
+        .filter(Boolean);
     }
 
     return {
