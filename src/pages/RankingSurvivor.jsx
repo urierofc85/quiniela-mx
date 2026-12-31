@@ -1097,14 +1097,7 @@ export default function AdminSurvivor() {
             >
               📚 Mi histórico
             </button>
-            <a
-              href="https://t.me/MiQuinielaLigaMXBot"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2.5 bg-sky-500 hover:bg-sky-600 text-white text-sm font-bold rounded-xl"
-            >
-              ✈️ Bot de Telegram
-            </a>
+           
             <button
               onClick={cargarDatosIniciales}
               className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 text-sm font-bold rounded-xl hover:bg-slate-50"
