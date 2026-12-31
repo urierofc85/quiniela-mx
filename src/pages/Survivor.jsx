@@ -35,12 +35,228 @@ export default function Survivor() {
   const [historicoTemporadas, setHistoricoTemporadas] = useState([]);
   const [errorHistorico, setErrorHistorico] = useState("");
 
+  // =====================================================
+  // VINCULACIÓN DE TELEGRAM
+  // =====================================================
+
+  const [telegramVinculado, setTelegramVinculado] = useState(false);
+  const [cargandoTelegram, setCargandoTelegram] = useState(true);
+  const [procesandoTelegram, setProcesandoTelegram] = useState(false);
+  const [mensajeTelegram, setMensajeTelegram] = useState("");
+
   useEffect(() => {
     cargarDatos();
   }, []);
 
   const estaEliminado = vidasPerdidas >= 3;
   const vidasRestantes = Math.max(0, 3 - vidasPerdidas);
+
+  // =====================================================
+  // TELEGRAM: CONSULTAR ESTADO DE VINCULACIÓN
+  // =====================================================
+
+  const consultarEstadoTelegram = async () => {
+    setCargandoTelegram(true);
+    setMensajeTelegram("");
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "telegram-link",
+        {
+          body: {
+            action: "status",
+          },
+        }
+      );
+
+      if (error) {
+        throw new Error(
+          data?.message ||
+          error.message ||
+          "No se pudo consultar el estado de Telegram."
+        );
+      }
+
+      if (!data?.ok) {
+        throw new Error(
+          data?.message ||
+          data?.error ||
+          "No se pudo consultar el estado de Telegram."
+        );
+      }
+
+      setTelegramVinculado(!!data.vinculado);
+    } catch (error) {
+      console.error("Error consultando vinculación de Telegram:", error);
+
+      setMensajeTelegram(
+        error.message || "No se pudo consultar la vinculación de Telegram."
+      );
+    } finally {
+      setCargandoTelegram(false);
+    }
+  };
+
+  // =====================================================
+  // TELEGRAM: GENERAR ENLACE DE VINCULACIÓN
+  // =====================================================
+
+  const vincularTelegram = async () => {
+    if (procesandoTelegram) return;
+
+    setProcesandoTelegram(true);
+    setMensajeTelegram("");
+
+    // Se abre inmediatamente para evitar que el navegador
+    // bloquee la ventana emergente.
+    const ventana = window.open("about:blank", "_blank");
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "telegram-link",
+        {
+          body: {
+            action: "create",
+          },
+        }
+      );
+
+      if (error) {
+        throw new Error(
+          data?.message ||
+          error.message ||
+          "No se pudo generar el enlace de Telegram."
+        );
+      }
+
+      if (!data?.ok) {
+        throw new Error(
+          data?.message ||
+          data?.error ||
+          "No se pudo generar el enlace de Telegram."
+        );
+      }
+
+      // Si ya estaba vinculado, no se genera otro enlace.
+      if (data.vinculado) {
+        setTelegramVinculado(true);
+
+        if (ventana) {
+          ventana.close();
+        }
+
+        alert(
+          data.mensaje ||
+          "Tu cuenta de Telegram ya está vinculada."
+        );
+
+        return;
+      }
+
+      if (!data.enlace) {
+        throw new Error(
+          "No se recibió el enlace de vinculación de Telegram."
+        );
+      }
+
+      if (ventana) {
+        ventana.location.href = data.enlace;
+      } else {
+        window.location.href = data.enlace;
+      }
+    } catch (error) {
+      if (ventana && !ventana.closed) {
+        ventana.close();
+      }
+
+      console.error("Error vinculando Telegram:", error);
+
+      setMensajeTelegram(
+        error.message || "No se pudo iniciar la vinculación de Telegram."
+      );
+
+      alert(
+        error.message || "No se pudo iniciar la vinculación de Telegram."
+      );
+    } finally {
+      setProcesandoTelegram(false);
+    }
+  };
+
+  // =====================================================
+  // TELEGRAM: DESVINCULAR CUENTA
+  // =====================================================
+
+  const desvincularTelegram = async () => {
+    if (procesandoTelegram) return;
+
+    const confirmar = window.confirm(
+      "¿Estás seguro de que deseas desvincular tu cuenta de Telegram? Podrás vincular otra cuenta posteriormente."
+    );
+
+    if (!confirmar) return;
+
+    setProcesandoTelegram(true);
+    setMensajeTelegram("");
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "telegram-link",
+        {
+          body: {
+            action: "unlink",
+          },
+        }
+      );
+
+      if (error) {
+        throw new Error(
+          data?.message ||
+          error.message ||
+          "No se pudo desvincular Telegram."
+        );
+      }
+
+      if (!data?.ok) {
+        throw new Error(
+          data?.message ||
+          data?.error ||
+          "No se pudo desvincular Telegram."
+        );
+      }
+
+      setTelegramVinculado(false);
+
+      alert(
+        data.mensaje ||
+        "Tu cuenta de Telegram fue desvinculada correctamente."
+      );
+    } catch (error) {
+      console.error("Error desvinculando Telegram:", error);
+
+      setMensajeTelegram(
+        error.message || "No se pudo desvincular Telegram."
+      );
+
+      alert(
+        error.message || "No se pudo desvincular Telegram."
+      );
+    } finally {
+      setProcesandoTelegram(false);
+    }
+  };
+
+  // =====================================================
+  // CONSULTAR TELEGRAM CUANDO EL USUARIO TIENE MODALIDAD
+  // =====================================================
+
+  useEffect(() => {
+    if (modalidad === "survivor" || modalidad === "ambas") {
+      consultarEstadoTelegram();
+    } else {
+      setCargandoTelegram(false);
+    }
+  }, [modalidad]);
 
   // =====================================================
   // ACTUALIZAR AUTOMÁTICAMENTE EL ESTADO DE LA JORNADA
@@ -56,8 +272,6 @@ export default function Survivor() {
 
     const verificarCierre = async () => {
       try {
-        // Si el administrador desactivó la jornada,
-        // se considera cerrada independientemente de la fecha.
         if (jornadaActiva.activa !== true) {
           if (!cancelado) setJornadaCerrada(true);
           return;
@@ -242,9 +456,6 @@ export default function Survivor() {
         );
       }
 
-      // Si hay una jornada activa, se utiliza.
-      // Si no hay ninguna, mostramos la última jornada registrada
-      // para que el participante pueda consultar su estado.
       const ultimaJornada =
         jornadasActuales.length > 0
           ? jornadasActuales[jornadasActuales.length - 1]
@@ -362,8 +573,6 @@ export default function Survivor() {
 
     if (nuevaModalidad === modalidad) return;
 
-    // No se permite cambiar modalidad si la jornada
-    // está cerrada o fue desactivada por el administrador.
     if (!jornadaActiva || jornadaActiva.activa !== true || jornadaCerrada) {
       alert("La jornada ya está cerrada. No puedes cambiar tu modalidad.");
       return;
@@ -1451,14 +1660,41 @@ export default function Survivor() {
               🏆 Ranking
             </Link>
 
-            <a
-              href="https://t.me/MiQuinielaLigaMXBot"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 bg-sky-500 text-white rounded-lg font-medium hover:bg-sky-600 transition shadow-sm flex items-center gap-2"
-            >
-              ✈️ Bot de Telegram
-            </a>
+            {/* VINCULACIÓN DE TELEGRAM */}
+            {cargandoTelegram ? (
+              <button
+                disabled
+                className="px-4 py-2 bg-slate-200 text-slate-500 rounded-lg font-medium flex items-center gap-2"
+              >
+                ⌛ Consultando...
+              </button>
+            ) : telegramVinculado ? (
+              <>
+                <span className="px-4 py-2 bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg font-bold flex items-center gap-2">
+                  ✓ Telegram vinculado
+                </span>
+
+                <button
+                  onClick={desvincularTelegram}
+                  disabled={procesandoTelegram}
+                  className="px-4 py-2 bg-red-50 border border-red-200 text-red-700 rounded-lg font-medium hover:bg-red-100 transition disabled:opacity-50"
+                >
+                  {procesandoTelegram
+                    ? "⌛ Procesando..."
+                    : "Desvincular"}
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={vincularTelegram}
+                disabled={procesandoTelegram}
+                className="px-4 py-2 bg-sky-500 text-white rounded-lg font-medium hover:bg-sky-600 transition shadow-sm flex items-center gap-2 disabled:opacity-50"
+              >
+                {procesandoTelegram
+                  ? "⌛ Procesando..."
+                  : "✈️ Vincular Telegram"}
+              </button>
+            )}
 
             <button
               onClick={abrirHistorico}
@@ -1475,6 +1711,21 @@ export default function Survivor() {
             </button>
           </div>
         </div>
+
+        {/* MENSAJE DE ERROR DE TELEGRAM */}
+        {mensajeTelegram && (
+          <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-3 text-sm flex flex-wrap items-center justify-between gap-2">
+            <span>{mensajeTelegram}</span>
+
+            <button
+              onClick={consultarEstadoTelegram}
+              disabled={cargandoTelegram || procesandoTelegram}
+              className="font-bold underline disabled:opacity-50"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
 
         {/* Modalidad actual */}
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-indigo-100">
