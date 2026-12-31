@@ -1451,6 +1451,15 @@ export default function Survivor() {
               🏆 Ranking
             </Link>
 
+            <a
+              href="https://t.me/MiQuinielaLigaMXBot"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2 bg-sky-500 text-white rounded-lg font-medium hover:bg-sky-600 transition shadow-sm flex items-center gap-2"
+            >
+              ✈️ Bot de Telegram
+            </a>
+
             <button
               onClick={abrirHistorico}
               className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition shadow-sm flex items-center gap-2"
