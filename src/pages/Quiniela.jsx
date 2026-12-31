@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 import { Link, useNavigate } from "react-router-dom";
@@ -27,8 +26,205 @@ export default function Quiniela() {
   const [mensajeModalidad, setMensajeModalidad] = useState("");
   const [puedeCambiarModalidad, setPuedeCambiarModalidad] = useState(false);
 
+  // =====================================================
+  // ESTADOS DE TELEGRAM
+  // =====================================================
+
+  const [telegramVinculado, setTelegramVinculado] = useState(false);
+  const [cargandoTelegram, setCargandoTelegram] = useState(true);
+  const [procesandoTelegram, setProcesandoTelegram] = useState(false);
+  const [mensajeTelegram, setMensajeTelegram] = useState("");
+
+  // =====================================================
+  // CONSULTAR ESTADO DE TELEGRAM
+  // =====================================================
+
+  const consultarEstadoTelegram = async () => {
+    setCargandoTelegram(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "telegram-link",
+        {
+          body: {
+            action: "status"
+          }
+        }
+      );
+
+      if (error) throw error;
+
+      if (!data?.ok) {
+        throw new Error(
+          data?.error || "No se pudo consultar el estado de Telegram."
+        );
+      }
+
+      setTelegramVinculado(data.vinculado === true);
+      setMensajeTelegram("");
+
+    } catch (error) {
+      console.error("Error consultando Telegram:", error);
+
+      setMensajeTelegram(
+        error.message || "No se pudo consultar Telegram."
+      );
+
+    } finally {
+      setCargandoTelegram(false);
+    }
+  };
+
+  // =====================================================
+  // GESTIONAR VINCULACIÓN Y DESVINCULACIÓN DE TELEGRAM
+  // =====================================================
+
+  const gestionarTelegram = async () => {
+    if (procesandoTelegram || cargandoTelegram) return;
+
+    // =================================================
+    // DESVINCULAR TELEGRAM
+    // =================================================
+
+    if (telegramVinculado) {
+      const confirmar = window.confirm(
+        "¿Deseas desvincular tu cuenta de Telegram?\n\n" +
+        "Después podrás vincular otra cuenta desde esta aplicación."
+      );
+
+      if (!confirmar) return;
+
+      setProcesandoTelegram(true);
+      setMensajeTelegram("");
+
+      try {
+        const { data, error } = await supabase.functions.invoke(
+          "telegram-link",
+          {
+            body: {
+              action: "unlink"
+            }
+          }
+        );
+
+        if (error) throw error;
+
+        if (!data?.ok) {
+          throw new Error(
+            data?.error || "No se pudo desvincular Telegram."
+          );
+        }
+
+        setTelegramVinculado(false);
+
+        setMensajeTelegram("");
+
+        alert(
+          "✅ Tu cuenta de Telegram fue desvinculada correctamente."
+        );
+
+      } catch (error) {
+        console.error("Error desvinculando Telegram:", error);
+
+        alert(
+          error.message || "No fue posible desvincular Telegram."
+        );
+
+      } finally {
+        setProcesandoTelegram(false);
+      }
+
+      return;
+    }
+
+    // =================================================
+    // GENERAR ENLACE TEMPORAL DE VINCULACIÓN
+    // =================================================
+
+    // Abrir la ventana antes de la petición para evitar
+    // que el navegador bloquee la apertura de Telegram.
+    const ventana = window.open("about:blank", "_blank");
+
+    setProcesandoTelegram(true);
+    setMensajeTelegram("");
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "telegram-link",
+        {
+          body: {
+            action: "create"
+          }
+        }
+      );
+
+      if (error) throw error;
+
+      if (!data?.ok) {
+        throw new Error(
+          data?.error || "No se pudo generar el enlace de Telegram."
+        );
+      }
+
+      // Si el backend detecta que ya está vinculada,
+      // actualizamos el estado sin crear otro enlace.
+      if (data.vinculado) {
+        if (ventana) {
+          ventana.close();
+        }
+
+        setTelegramVinculado(true);
+
+        alert("Tu cuenta de Telegram ya está vinculada.");
+
+        return;
+      }
+
+      // La función telegram-link devuelve la propiedad "enlace".
+      if (!data.enlace) {
+        throw new Error(
+          "No se recibió el enlace temporal de Telegram."
+        );
+      }
+
+      // Abrir el enlace temporal del bot.
+      if (ventana) {
+        ventana.location.href = data.enlace;
+      } else {
+        // Alternativa si el navegador bloqueó la ventana emergente.
+        window.location.href = data.enlace;
+      }
+
+    } catch (error) {
+      if (ventana) {
+        ventana.close();
+      }
+
+      console.error("Error iniciando vinculación de Telegram:", error);
+
+      alert(
+        error.message || "No fue posible iniciar la vinculación de Telegram."
+      );
+
+    } finally {
+      setProcesandoTelegram(false);
+    }
+  };
+
+  // =====================================================
+  // CARGA INICIAL
+  // =====================================================
+
   useEffect(() => {
     cargarDatosIniciales();
+  }, []);
+
+  // =====================================================
+  // CONSULTAR VINCULACIÓN DE TELEGRAM
+  // =====================================================
+
+  useEffect(() => {
+    consultarEstadoTelegram();
   }, []);
 
   useEffect(() => {
@@ -989,9 +1185,9 @@ export default function Quiniela() {
             )}
           </div>
 
-          {/* PERFIL Y CERRAR SESIÓN */}
+          {/* PERFIL, TELEGRAM Y CERRAR SESIÓN */}
 
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
 
             <button
               onClick={() => navigate("/perfil")}
@@ -1015,16 +1211,27 @@ export default function Quiniela() {
               MI PERFIL
             </button>
 
-             <a
-              href="https://t.me/MiQuinielaLigaMXBot"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 text-sm font-bold text-white bg-sky-500 hover:bg-sky-600 rounded-xl transition-colors flex items-center gap-2"
-            >
-              ✈️ Bot de Telegram
-            </a>
+            {/* BOTÓN DE VINCULACIÓN DE TELEGRAM */}
 
-            
+            <button
+              type="button"
+              onClick={gestionarTelegram}
+              disabled={cargandoTelegram || procesandoTelegram}
+              className={`px-4 py-2 text-sm font-bold text-white rounded-xl transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed ${
+                telegramVinculado
+                  ? "bg-emerald-600 hover:bg-emerald-700"
+                  : "bg-sky-500 hover:bg-sky-600"
+              }`}
+            >
+              {cargandoTelegram
+                ? "⌛ Consultando..."
+                : procesandoTelegram
+                  ? "⌛ Procesando..."
+                  : telegramVinculado
+                    ? "✓ Telegram vinculado"
+                    : "✈️ Vincular Telegram"}
+            </button>
+
             <button
               onClick={cerrarSesion}
               className="px-4 py-2 text-sm font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors"
@@ -1034,6 +1241,22 @@ export default function Quiniela() {
 
           </div>
         </div>
+
+        {/* ESTADO DE VINCULACIÓN DE TELEGRAM */}
+
+        {mensajeTelegram && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm text-amber-800">
+            {mensajeTelegram}
+          </div>
+        )}
+
+        {telegramVinculado && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-sm text-emerald-800">
+            <strong>✓ Telegram vinculado.</strong>
+            {" "}
+            Tu cuenta está conectada. Si necesitas cambiar de cuenta de Telegram, pulsa el botón verde para desvincularla primero.
+          </div>
+        )}
 
         {/* ESTADO Y FECHA DE CIERRE */}
 
