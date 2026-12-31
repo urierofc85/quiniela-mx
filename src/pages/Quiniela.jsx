@@ -1015,6 +1015,16 @@ export default function Quiniela() {
               MI PERFIL
             </button>
 
+             <a
+              href="https://t.me/MiQuinielaLigaMXBot"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2 text-sm font-bold text-white bg-sky-500 hover:bg-sky-600 rounded-xl transition-colors flex items-center gap-2"
+            >
+              ✈️ Bot de Telegram
+            </a>
+
+            
             <button
               onClick={cerrarSesion}
               className="px-4 py-2 text-sm font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors"
